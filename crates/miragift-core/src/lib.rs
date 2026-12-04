@@ -14,7 +14,7 @@ pub mod synth;
 mod table;
 
 pub use decoder::{DecodedPacket, Decoder, DecoderConfig};
-pub use synth::{synthesize, SynthConfig};
+pub use synth::{render_track, synthesize, Cue, SynthConfig};
 
 /// Tone frequencies in Hz. Index 0 is the preamble tone.
 pub const TONES_HZ: [f64; 5] = [18500.0, 18750.0, 19000.0, 19250.0, 19500.0];

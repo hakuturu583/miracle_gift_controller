@@ -1,6 +1,7 @@
 //! miragift CLI
 //!
 //!   miragift gen <code|name> [-o out.wav] [--sr 48000] [--amp 0.5] [--repeat 2] [--gap 0.3] [--lead 0.15] [--ramp-ms 6]
+//!   miragift track <cues.txt> [-o track.wav] [--duration S] [--advance S] [--sr 48000] [--amp 0.5] [--repeat 2] [--gap 0.3] [--ramp-ms 6]
 //!   miragift list
 //!   miragift decode <in.wav> [--channel N] [--segments]
 //!   miragift scan <in.wav> [--channel N] [--min-hz 15000] [--max-hz 22000] [--thr-db 20] [--from S] [--to S]
@@ -17,7 +18,7 @@ use std::process::exit;
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  miragift gen <code|name> [-o out.wav] [--sr 48000] [--amp 0.5] [--repeat 2] [--gap 0.3] [--lead 0.15] [--ramp-ms 6]\n  miragift list\n  miragift decode <in.wav> [--channel N] [--segments]\n  miragift scan <in.wav> [--channel N] [--min-hz 15000] [--max-hz 22000] [--thr-db 20] [--from S] [--to S]"
+        "usage:\n  miragift gen <code|name> [-o out.wav] [--sr 48000] [--amp 0.5] [--repeat 2] [--gap 0.3] [--lead 0.15] [--ramp-ms 6]\n  miragift track <cues.txt> [-o track.wav] [--duration S] [--advance S] [--sr 48000] [--amp 0.5] [--repeat 2] [--gap 0.3] [--ramp-ms 6]\n  miragift list\n  miragift decode <in.wav> [--channel N] [--segments]\n  miragift scan <in.wav> [--channel N] [--min-hz 15000] [--max-hz 22000] [--thr-db 20] [--from S] [--to S]"
     );
     exit(2)
 }
@@ -161,6 +162,7 @@ fn main() {
             std::fs::write(&out, synth::to_wav_i16(&pcm, cfg.sample_rate)).expect("write");
             println!("{out}: {} @ {} Hz, {:.2} s", describe(cmd), cfg.sample_rate, pcm.len() as f64 / cfg.sample_rate as f64);
         }
+        Some("track") => track(&a),
         Some("list") => {
             for n in miragift_core::named_commands() {
                 println!("{:8} {:20} {}", n.group, n.name, describe(n.command()));
@@ -307,4 +309,59 @@ fn scan(a: &Args) {
         println!("{k:5} ms  {n:6}");
     }
     eprintln!("{} tone segment(s)", segs.len());
+}
+
+/// `12.5`, `1:02.25` or `1:02:03.5` -> seconds.
+fn parse_time(s: &str) -> Option<f64> {
+    s.split(':').try_fold(0.0, |acc, p| Some(acc * 60.0 + p.parse::<f64>().ok()?))
+}
+
+/// Cue sheet: one `<time> <code|name>` per line; `#` starts a comment. The time is when the first
+/// packet's preamble starts (minus `--advance`, so a sheet written in "light changes here" times can
+/// be shifted by the packet length).
+fn track(a: &Args) {
+    let path = a.pos.get(1).unwrap_or_else(|| usage());
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+        eprintln!("{path}: {e}");
+        exit(1)
+    });
+    let advance: f64 = a.get("advance", 0.0);
+    let mut cues = Vec::new();
+    for (ln, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        let (Some(t), Some(c)) = (it.next(), it.next()) else {
+            eprintln!("{path}:{}: expected `<time> <code|name>`", ln + 1);
+            exit(1)
+        };
+        let Some(time) = parse_time(t) else {
+            eprintln!("{path}:{}: bad time {t:?}", ln + 1);
+            exit(1)
+        };
+        cues.push(synth::Cue { time: time - advance, command: resolve(c) });
+    }
+    let d = SynthConfig::default();
+    let cfg = SynthConfig {
+        sample_rate: a.get("sr", d.sample_rate),
+        amplitude: a.get("amp", d.amplitude),
+        repeat: a.get("repeat", d.repeat),
+        gap_sec: a.get("gap", d.gap_sec),
+        ramp_sec: a.get::<f64>("ramp-ms", d.ramp_sec * 1e3) / 1e3,
+        ..d
+    };
+    let last = cues.iter().map(|c| c.time).fold(0.0, f64::max);
+    let duration: f64 = a.get("duration", last + (miragift_core::PACKET_SEC + cfg.gap_sec) * cfg.repeat as f64 + 1.0);
+    let plan = synth::track_plan(&cues, duration, &cfg);
+    for (c, p) in cues.iter().zip(&plan) {
+        let starts: Vec<String> = p.iter().map(|t| format!("{t:.3}")).collect();
+        let note = if p.is_empty() { "  (dropped: overlaps next cue or out of range)" } else { "" };
+        println!("{:9.3}s {}  packets at [{}]{note}", c.time, describe(c.command), starts.join(", "));
+    }
+    let out = a.opts.get("o").cloned().unwrap_or_else(|| "track.wav".into());
+    let pcm = synth::render_track(&cues, duration, &cfg);
+    std::fs::write(&out, synth::to_wav_i16(&pcm, cfg.sample_rate)).expect("write");
+    println!("{out}: {} cues, {duration:.2} s @ {} Hz", cues.len(), cfg.sample_rate);
 }

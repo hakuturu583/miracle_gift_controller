@@ -77,6 +77,56 @@ pub fn synthesize(cmd: Command, cfg: &SynthConfig) -> Vec<f32> {
     out
 }
 
+/// One entry of a timeline: the first packet of `command` starts at `time` seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cue {
+    pub time: f64,
+    pub command: Command,
+}
+
+/// Packet start times (s) actually used for each cue when rendering a timeline.
+///
+/// Every cue sends up to `cfg.repeat` packets spaced by `PACKET_SEC + gap_sec`. Packets are only
+/// ever dropped whole, never cut, because a truncated packet can decode as a *different* command
+/// (the protocol has no checksum). A packet is dropped when it would
+/// * start before 0 or end after `duration_sec`, or
+/// * overlap the first packet of the next cue (the later cue always wins).
+///
+/// `cues` need not be sorted; the result is in the same order as `cues`.
+pub fn track_plan(cues: &[Cue], duration_sec: f64, cfg: &SynthConfig) -> Vec<Vec<f64>> {
+    let mut order: Vec<usize> = (0..cues.len()).collect();
+    order.sort_by(|&a, &b| cues[a].time.total_cmp(&cues[b].time));
+    let mut plan = vec![Vec::new(); cues.len()];
+    let step = crate::PACKET_SEC + cfg.gap_sec;
+    for (k, &i) in order.iter().enumerate() {
+        let limit = order.get(k + 1).map(|&j| cues[j].time).unwrap_or(f64::INFINITY).min(duration_sec);
+        for r in 0..cfg.repeat.max(1) {
+            let start = cues[i].time + step * r as f64;
+            // 1e-9: tolerate float noise when a packet ends exactly where the next cue begins.
+            if start >= 0.0 && start + crate::PACKET_SEC <= limit + 1e-9 {
+                plan[i].push(start);
+            }
+        }
+    }
+    plan
+}
+
+/// Render a whole timeline of cues as one mono track of `duration_sec` seconds (see [`track_plan`]
+/// for how overlapping cues are resolved). `lead_in_sec` / `tail_sec` are not used.
+pub fn render_track(cues: &[Cue], duration_sec: f64, cfg: &SynthConfig) -> Vec<f32> {
+    let sr = cfg.sample_rate as f64;
+    let mut out = vec![0.0f32; (duration_sec.max(0.0) * sr).ceil() as usize];
+    for (cue, starts) in cues.iter().zip(track_plan(cues, duration_sec, cfg)) {
+        let sched = packet_schedule(cue.command);
+        for base in starts {
+            for &(start, dur, tone) in &sched {
+                render_tone(&mut out, sr, base + start, dur, TONES_HZ[tone], cfg);
+            }
+        }
+    }
+    out
+}
+
 fn render_tone(out: &mut [f32], sr: f64, start: f64, dur: f64, freq: f64, cfg: &SynthConfig) {
     let n0 = (start * sr).round() as usize;
     let len = (dur * sr).round() as usize;
@@ -161,5 +211,33 @@ mod tests {
             f += 50.0;
         }
         assert!(worst < inband * 1e-6, "worst={worst:e} inband={inband:e}");
+    }
+
+    #[test]
+    fn track_resolves_overlaps_and_roundtrips() {
+        let red: Command = "3234321".parse().unwrap();
+        let blue: Command = "1414141".parse().unwrap();
+        let cfg = SynthConfig { repeat: 2, gap_sec: 0.3, ..Default::default() };
+        // blue starts 1.5 s after red: red's 2nd packet (1.19..2.08) would overlap -> dropped.
+        let cues = [Cue { time: 0.5, command: red }, Cue { time: 2.0, command: blue }, Cue { time: 9.5, command: red }];
+        let plan = track_plan(&cues, 10.0, &cfg);
+        assert_eq!(plan[0], vec![0.5]);
+        assert_eq!(plan[1].len(), 2);
+        assert!(plan[2].is_empty(), "packet past the end must be dropped: {:?}", plan[2]);
+        let pcm = render_track(&cues, 10.0, &cfg);
+        assert_eq!(pcm.len(), 480_000);
+        let peak = pcm.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak <= cfg.amplitude + 1e-4);
+        let mut d = crate::Decoder::new(crate::DecoderConfig::default());
+        let got: Vec<String> = d
+            .push(&pcm)
+            .into_iter()
+            .chain(d.push(&vec![0.0; 48_000]))
+            .filter_map(|e| match e {
+                crate::decoder::Event::Packet(p) if p.valid => Some(p.command.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got, vec!["3234321", "1414141", "1414141"]);
     }
 }

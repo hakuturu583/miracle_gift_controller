@@ -137,3 +137,47 @@ impl StreamDecoder {
         format!("[{}]", out.join(","))
     }
 }
+
+fn cues(times: &[f64], codes: &str) -> Result<Vec<synth::Cue>, JsError> {
+    let codes: Vec<&str> = codes.split(',').filter(|s| !s.is_empty()).collect();
+    if codes.len() != times.len() {
+        return Err(JsError::new(&format!("{} times but {} codes", times.len(), codes.len())));
+    }
+    times.iter().zip(codes).map(|(&time, c)| Ok(synth::Cue { time, command: parse(c)? })).collect()
+}
+
+/// Render a timeline to mono f32 PCM of `duration_sec`. `times[i]` is when the first packet of
+/// `codes` item i (comma separated) starts. Overlaps are resolved as in `miragift_core::synth::track_plan`.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn render_track(
+    times: &[f64],
+    codes: &str,
+    duration_sec: f64,
+    sample_rate: u32,
+    amplitude: f32,
+    repeat: u32,
+    gap_sec: f64,
+    ramp_sec: f64,
+) -> Result<Vec<f32>, JsError> {
+    let c = cues(times, codes)?;
+    Ok(synth::render_track(&c, duration_sec, &cfg(sample_rate, amplitude, repeat, 0.0, gap_sec, ramp_sec)))
+}
+
+/// Packet start times per cue as JSON `[[t0, t1], [], ...]` (an empty list = the cue is dropped).
+#[wasm_bindgen]
+pub fn track_plan_json(times: &[f64], codes: &str, duration_sec: f64, repeat: u32, gap_sec: f64) -> Result<String, JsError> {
+    let c = cues(times, codes)?;
+    let plan = synth::track_plan(&c, duration_sec, &cfg(48_000, 0.5, repeat, 0.0, gap_sec, 0.006));
+    let v: Vec<String> = plan
+        .iter()
+        .map(|p| format!("[{}]", p.iter().map(|t| format!("{t:.4}")).collect::<Vec<_>>().join(",")))
+        .collect();
+    Ok(format!("[{}]", v.join(",")))
+}
+
+/// Length of one packet in seconds (preamble start to end of the last tone).
+#[wasm_bindgen]
+pub fn packet_sec() -> f64 {
+    miragift_core::PACKET_SEC
+}

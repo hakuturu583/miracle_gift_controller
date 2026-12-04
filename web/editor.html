@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ミラギフ棒タイムライン</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="editor.css">
+</head>
+<body class="editor">
+<header>
+  <h1>ミラギフ棒タイムライン</h1>
+  <p class="sub">mp4 などの音源に合わせて信号を置き、再生しながら確認して、信号入りの mp4 を書き出します · <a href="index.html">コントローラーへ戻る</a></p>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="row">
+      <label class="file">音源・動画を開く <input type="file" id="file" accept="video/*,audio/*,.mp4,.m4a,.mov,.mp3,.wav"></label>
+      <span id="file-info" class="note"></span>
+    </div>
+    <div id="msg" aria-live="polite"></div>
+  </section>
+
+  <section class="panel" id="player" hidden>
+    <div class="stage">
+      <video id="media" playsinline preload="auto"></video>
+      <div class="light" id="light">
+        <div class="light-sw" id="light-sw"></div>
+        <div class="light-name" id="light-name">—</div>
+        <div class="light-tx" id="light-tx"></div>
+        <div class="light-lyric" id="light-lyric"></div>
+      </div>
+    </div>
+    <div class="transport">
+      <button type="button" id="play" title="再生 / 一時停止 (Space)">▶</button>
+      <button type="button" id="back5" title="5 秒戻る (Shift+←)">−5s</button>
+      <button type="button" id="fwd5" title="5 秒進む (Shift+→)">+5s</button>
+      <span id="time" class="mono">0:00.00 / 0:00.00</span>
+      <label class="chk"><input type="checkbox" id="preview-sig" checked> 信号も鳴らす</label>
+      <label>音源の音量 <input type="range" id="music-vol" min="0" max="1" step="0.05" value="1"></label>
+    </div>
+
+    <div class="timeline-tools">
+      <label>ズーム <input type="range" id="zoom" min="10" max="400" step="1" value="60"></label>
+      <label class="chk"><input type="checkbox" id="follow" checked> 再生位置を追う</label>
+      <span class="note">クリックで移動 / キューはドラッグで移動 / 歌詞はダブルクリックで編集 / Ctrl+ホイールでズーム</span>
+    </div>
+    <div class="timeline" id="timeline">
+      <div id="tl-spacer"></div>
+      <canvas id="tl-canvas"></canvas>
+    </div>
+
+    <div class="add-row">
+      <label>コマンド <select id="cmd"></select></label>
+      <span class="swatch big" id="cmd-sw"></span>
+      <button type="button" id="add" class="primary" title="再生位置にキューを追加 (C / Enter)">＋ 再生位置に追加</button>
+      <button type="button" id="replace" title="選択中のキューを今のコマンドに変える">選択を置き換え</button>
+      <button type="button" id="del" title="選択中のキューを削除 (Delete)">選択を削除</button>
+      <button type="button" id="audition" title="今のコマンドの信号だけを鳴らす">信号だけ試聴</button>
+    </div>
+    <div class="recent" id="recent"></div>
+    <p class="note">キー操作: Space 再生/停止 · C または Enter で追加 · 1〜9 で「最近使ったコマンド」を追加 · Delete で削除 · ←/→ で選択キューを 0.05 秒（Shift で 0.5 秒）ずらす（未選択なら移動）</p>
+  </section>
+
+  <section class="panel" id="cues-panel" hidden>
+    <h2>キュー <span class="note" id="cue-count"></span></h2>
+    <div class="scroll"><table class="list"><thead><tr><th>点灯</th><th>コマンド</th><th></th><th>送信</th><th></th></tr></thead><tbody id="cue-list"></tbody></table></div>
+  </section>
+
+  <section class="panel" id="lyrics-panel" hidden>
+    <h2>歌詞</h2>
+    <div class="row">
+      <label>モデル <select id="asr-model">
+        <option value="onnx-community/whisper-base">Whisper base（速い・約 80 MB）</option>
+        <option value="onnx-community/whisper-small" selected>Whisper small（推奨・約 250 MB）</option>
+        <option value="onnx-community/whisper-large-v3-turbo">Whisper large-v3-turbo（高精度・WebGPU 推奨・約 600 MB）</option>
+      </select></label>
+      <label>言語 <select id="asr-lang"><option value="japanese" selected>日本語</option><option value="english">英語</option><option value="">自動</option></select></label>
+      <button type="button" id="asr-run">文字起こし</button>
+      <span id="asr-status" class="note"></span>
+    </div>
+    <p class="note">ブラウザ内の Whisper で文字起こしします（音声は外部に送信されません。モデルは初回のみ Hugging Face から取得してキャッシュします）。伴奏が大きい曲では精度が落ちるので、タイミングの目安として使い、必要なら歌詞を直してください。LRC / SRT / VTT の読み込みもできます。</p>
+    <div class="row">
+      <label class="file small">LRC / SRT / VTT を読み込む <input type="file" id="lyr-file" accept=".lrc,.srt,.vtt,.txt"></label>
+      <button type="button" id="lyr-add">再生位置に行を追加</button>
+      <button type="button" id="lyr-lrc">LRC 保存</button>
+      <button type="button" id="lyr-clear">歌詞を全消去</button>
+    </div>
+    <div class="scroll"><table class="list"><thead><tr><th>開始</th><th>終了</th><th>歌詞</th><th></th></tr></thead><tbody id="lyr-list"></tbody></table></div>
+  </section>
+
+  <section class="panel" id="settings-panel" hidden>
+    <h2>信号と書き出しの設定</h2>
+    <div class="settings">
+      <label>信号の音量 <input type="range" id="amp" min="0.05" max="0.9" step="0.05" value="0.4"> <output id="amp-o"></output></label>
+      <label>送信回数 <input type="number" id="repeat" min="1" max="5" value="2"></label>
+      <label>パケット間隔 (秒) <input type="number" id="gap" min="0.05" max="2" step="0.05" value="0.3"></label>
+      <label>前倒し (秒) <input type="number" id="advance" min="0" max="3" step="0.01" value="0.89"></label>
+      <label>音源の音量 (書き出し) <input type="range" id="music-gain" min="0.1" max="1" step="0.05" value="1"> <output id="music-gain-o"></output></label>
+      <label class="chk"><input type="checkbox" id="auto-headroom" checked> 音割れしないよう音源を自動で下げる</label>
+      <label class="chk"><input type="checkbox" id="lowpass" checked> 音源の 17 kHz 以上をカット（信号の帯域を空ける）</label>
+      <label>プレビュー補正 (ms) <input type="number" id="preview-ofs" min="-500" max="500" step="5" value="0"></label>
+    </div>
+    <p class="note">「前倒し」: タイムライン上のキュー位置（=光ってほしい時刻）より、この秒数だけ早く信号を送り始めます。既定の 0.89 秒は 1 パケットの長さで、1 回目のパケットを受け終えた瞬間に光が変わる想定です。0 にするとキュー位置 = 信号の開始になります。<br>
+    次のキューと重なるパケットは丸ごと省きます（途中で切ると別の色として受信されることがあるため）。省かれたパケットは一覧に表示します。</p>
+  </section>
+
+  <section class="panel" id="export-panel" hidden>
+    <h2>書き出し</h2>
+    <div class="row">
+      <button type="button" id="ex-mp4" class="primary">信号入り mp4 を書き出す</button>
+      <button type="button" id="ex-wav">信号入り WAV</button>
+      <button type="button" id="ex-sig">信号だけの WAV</button>
+      <button type="button" id="ex-cues">キューシート (txt)</button>
+      <button type="button" id="ex-proj">プロジェクト保存 (json)</button>
+      <label class="file small">プロジェクトを開く <input type="file" id="im-proj" accept=".json"></label>
+    </div>
+    <progress id="ex-prog" max="1" value="0" hidden></progress>
+    <div id="ex-msg" class="note"></div>
+    <p class="note">mp4 は映像を再エンコードせずにコピーし、音声だけを AAC 256 kbps（20 kHz まで残す設定）で作り直します。初回は ffmpeg.wasm（約 31 MB）を読み込みます。書き出し後、出来上がったファイルから信号を復号して確認します。<br>
+    キューシートは <code>miragift track cues.txt --duration 秒</code> で同じ信号を CLI から作るためのものです。</p>
+  </section>
+</main>
+
+<footer>
+  プロトコルとコード表は <a href="https://github.com/ohtake/miracle-light-controller">ohtake/miracle-light-controller</a> (ISC) を参考にしています。mp4 書き出しに <a href="https://github.com/ffmpegwasm/ffmpeg.wasm">ffmpeg.wasm</a>、文字起こしに <a href="https://github.com/huggingface/transformers.js">Transformers.js</a> と Whisper を使っています。
+</footer>
+<script type="module" src="editor.js"></script>
+</body>
+</html>
