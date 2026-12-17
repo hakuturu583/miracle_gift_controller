@@ -68,21 +68,22 @@ pub fn synthesize(cmd: Command, cfg: &SynthConfig) -> Vec<f32> {
         + cfg.tail_sec;
     let mut out = vec![0.0f32; (total * sr).ceil() as usize + 1];
     let sched = packet_schedule(cmd);
+    let amp = cfg.amplitude.clamp(0.0, 1.0) as f64;
     for r in 0..repeat {
         let base = cfg.lead_in_sec + (packet_len + cfg.gap_sec) * r as f64;
         for &(start, dur, tone) in &sched {
-            render_tone(&mut out, sr, base + start, dur, TONES_HZ[tone], cfg);
+            render_tone(&mut out, sr, base + start, dur, TONES_HZ[tone], amp, cfg.ramp_sec);
         }
     }
     out
 }
 
-fn render_tone(out: &mut [f32], sr: f64, start: f64, dur: f64, freq: f64, cfg: &SynthConfig) {
+/// Add one faded tone to `out`.
+pub(crate) fn render_tone(out: &mut [f32], sr: f64, start: f64, dur: f64, freq: f64, amp: f64, ramp_sec: f64) {
     let n0 = (start * sr).round() as usize;
     let len = (dur * sr).round() as usize;
-    let ramp = ((cfg.ramp_sec * sr).round() as usize).clamp(1, len / 2);
+    let ramp = ((ramp_sec * sr).round() as usize).clamp(1, len / 2);
     let w = std::f64::consts::TAU * freq / sr;
-    let amp = cfg.amplitude.clamp(0.0, 1.0) as f64;
     for n in 0..len {
         let env = if n < ramp {
             0.5 - 0.5 * (std::f64::consts::PI * (n as f64 + 0.5) / ramp as f64).cos()

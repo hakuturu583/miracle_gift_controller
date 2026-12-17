@@ -18,6 +18,70 @@
     <div id="now" aria-live="polite"></div>
   </section>
 
+  <section class="panel" id="mix">
+    <h2>音源に光らせる信号を埋め込む</h2>
+    <p class="note">MP3 などの音源に制御信号（同期音＋7音）を重ね、WAV で保存します。音源はこの端末の中だけで処理し、どこにも送信しません。</p>
+    <input type="file" id="mix-file" accept="audio/*,.mp3,.wav,.m4a,.flac" aria-label="音源ファイル">
+    <div id="mix-info" class="note" aria-live="polite"></div>
+    <div id="mix-body" hidden>
+      <canvas id="mix-wave" aria-label="波形。押した位置へ移動します"></canvas>
+      <input type="range" id="mix-seek" min="0" step="0.01" value="0" aria-label="再生位置">
+      <div class="scan-ctl">
+        <button type="button" id="mix-play">▶ 信号入りで試聴</button>
+        <span id="mix-pos"></span>
+        <button type="button" id="mix-out" aria-label="縮小">−</button>
+        <button type="button" id="mix-in" aria-label="拡大">＋</button>
+      </div>
+      <p class="note">色を変えたい位置で下のボタンを押すと追加されます（再生中も可。音に反映されるのは次の試聴から）。信号はその約1秒前から鳴ります。</p>
+      <div class="grid small" id="mix-palette"></div>
+      <details><summary>コードを直接指定して追加</summary>
+        <form id="mix-code-form"><input id="mix-code" inputmode="numeric" maxlength="7" placeholder="例: 3234321" autocomplete="off" aria-label="7桁コード"><button type="submit">この位置に追加</button></form>
+      </details>
+      <div class="mix-list"><table class="scan-table"><tbody id="mix-cues"></tbody></table></div>
+      <div class="settings">
+        <label>信号の強さ <input type="range" id="mix-offset" min="-10" max="15" step="1" value="0"> <output id="mix-offset-o"></output></label>
+        <label>1指令の送信回数 <input type="number" id="mix-repeat" min="1" max="3" value="2"></label>
+        <label>光るのが遅いときの補正 (ms) <input type="number" id="mix-latency" min="0" max="1000" step="10" value="0"></label>
+        <label>WAV 形式 <select id="mix-bits"><option value="24">24 bit（推奨）</option><option value="16">16 bit（互換性重視）</option></select></label>
+      </div>
+      <div class="scan-ctl">
+        <button type="button" id="mix-save">WAVを書き出す</button>
+        <button type="button" id="mix-sim">シミュレータで見る</button>
+        <button type="button" id="mix-clear">指令をすべて消す</button>
+      </div>
+      <div id="mix-report" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <section class="panel" id="sim">
+    <h2>ライトのシミュレータ</h2>
+    <p class="note">WAV などの音源から制御信号を読み取り、ライトの光り方を音に合わせて再現します。書き出した WAV の確認に使えます。</p>
+    <input type="file" id="sim-file" accept="audio/*,.wav,.mp3,.m4a,.flac" aria-label="シミュレータで見る音源">
+    <div id="sim-info" class="note" aria-live="polite"></div>
+    <div id="sim-body" hidden>
+      <div id="sim-stage">
+        <svg id="sim-light" viewBox="0 0 200 250" role="img" aria-label="ライト">
+          <rect x="91" y="150" width="18" height="92" rx="7" fill="#e9e4ec"/>
+          <rect x="84" y="150" width="32" height="14" rx="5" fill="#cfc6d4"/>
+          <path id="sim-heart" d="M100 152C60 122 32 98 32 66 32 42 50 26 70 26c13 0 24 7 30 18 6-11 17-18 30-18 20 0 38 16 38 40 0 32-28 56-68 86z"/>
+        </svg>
+        <div id="sim-now"></div>
+        <div id="sim-tones" aria-hidden="true"></div>
+      </div>
+      <canvas id="sim-near" aria-hidden="true"></canvas>
+      <canvas id="sim-all" aria-hidden="true"></canvas>
+      <input type="range" id="sim-seek" min="0" step="0.01" value="0" aria-label="シミュレータの再生位置">
+      <div class="scan-ctl">
+        <button type="button" id="sim-play">▶ 再生</button>
+        <span id="sim-pos"></span>
+        <label>機種 <select id="sim-model"><option value="normal">通常</option><option value="strawberry">ストロベリー 🍓</option></select></label>
+      </div>
+      <p class="note">上の帯は前後5秒、下の帯は全体の光り方です。白い印が信号の鳴っている区間です。</p>
+      <div class="mix-list"><table class="scan-table"><tbody id="sim-log"></tbody></table></div>
+      <p class="note">色とテンポは有志のコード表、光り始めは「7音目が終わった瞬間」と仮定しています。実機とは、テンポや反応の遅れが違うことがあります。</p>
+    </div>
+  </section>
+
   <section class="panel">
     <h2>消灯</h2>
     <div class="grid" data-group="off"></div>

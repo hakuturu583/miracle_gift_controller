@@ -229,7 +229,7 @@ impl Decoder {
         if !(0.10..=0.30).contains(&d) {
             return;
         }
-        // Combine onset and offset estimates of the 190 ms preamble.
+        // Combine onset and offset estimates of the preamble.
         let t0 = if d > PREAMBLE_SEC + 0.03 { seg.end - PREAMBLE_SEC } else { 0.5 * (seg.start + seg.end - PREAMBLE_SEC) };
         if t0 - self.last_packet_start < crate::PACKET_SEC {
             return;
@@ -241,7 +241,7 @@ impl Decoder {
         let mut bits = 0u8;
         let mut margins = [0.0f64; SYMBOLS];
         let mut level = 0.0;
-        // Slot centre +- a guard that keeps the 20 ms window inside the 90 ms tone.
+        // Slot centre +- a guard that keeps the 20 ms window inside the tone.
         let half = SYMBOL_SEC / 2.0 - 0.015;
         for (i, m) in margins.iter_mut().enumerate() {
             let c = t0 + FIRST_SLOT_SEC + SLOT_SEC * i as f64 + SYMBOL_SEC / 2.0;
@@ -258,7 +258,7 @@ impl Decoder {
             if hi > lo {
                 bits |= 1 << i;
             }
-            *m = 10.0 * (lo.max(hi) / lo.min(hi).max(1e-30)).log10();
+            *m = 10.0 * (lo.max(hi).max(1e-30) / lo.min(hi).max(1e-30)).log10();
             level += lo.max(hi) / n as f64;
         }
         let margin_db = margins.iter().cloned().fold(f64::INFINITY, f64::min);
@@ -305,6 +305,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cut_off_packet_is_invalid_with_finite_margin() {
+        let cfg = SynthConfig { repeat: 1, ..Default::default() };
+        let mut pcm = synthesize("3234321".parse().unwrap(), &cfg);
+        pcm.truncate(((cfg.lead_in_sec + 0.8) * 48_000.0) as usize);
+        let pk = decode_all(&pcm, 48_000, 480);
+        assert_eq!(pk.len(), 1);
+        assert!(!pk[0].valid && pk[0].margin_db.is_finite(), "{:?}", pk[0]);
     }
 
     #[test]

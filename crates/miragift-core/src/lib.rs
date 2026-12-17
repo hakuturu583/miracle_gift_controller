@@ -3,17 +3,20 @@
 //! Protocol (as used by ohtake/miracle-light-controller, see `PROTOCOL.md`):
 //!
 //! * 5 near-ultrasonic tones, 250 Hz apart: `F0=18500, F1=18750, F2=19000, F3=19250, F4=19500` Hz.
-//! * A packet is a preamble `F0` for 190 ms, followed by 7 symbols in 100 ms slots
-//!   (90 ms tone + 10 ms gap) starting 200 ms after the preamble start.
+//! * A packet is a preamble `F0` for 120 ms, followed by 7 symbols in 120 ms slots
+//!   (85 ms tone + 35 ms gap) starting 140 ms after the preamble start. These timings were
+//!   measured from a real recording (see `PROTOCOL.md`); the reference controller uses 190/200/100/90 ms instead.
 //! * Even positions (0,2,4,6) are `F1` or `F3`, odd positions (1,3,5) are `F2` or `F4`,
 //!   so each slot carries one bit (low / high tone) and neighbouring slots never share a tone.
 //! * Commands are written as 7-digit strings of tone indices, e.g. `"3234321"` (red).
 
 pub mod decoder;
+pub mod mix;
 pub mod synth;
 mod table;
 
 pub use decoder::{DecodedPacket, Decoder, DecoderConfig};
+pub use mix::{Cue, MixConfig, Mixer};
 pub use synth::{synthesize, SynthConfig};
 
 /// Tone frequencies in Hz. Index 0 is the preamble tone.
@@ -21,13 +24,13 @@ pub const TONES_HZ: [f64; 5] = [18500.0, 18750.0, 19000.0, 19250.0, 19500.0];
 /// Number of data symbols per packet.
 pub const SYMBOLS: usize = 7;
 /// Preamble tone length (s).
-pub const PREAMBLE_SEC: f64 = 0.19;
+pub const PREAMBLE_SEC: f64 = 0.12;
 /// Offset of the first data slot from the preamble start (s).
-pub const FIRST_SLOT_SEC: f64 = 0.20;
+pub const FIRST_SLOT_SEC: f64 = 0.14;
 /// Data slot period (s).
-pub const SLOT_SEC: f64 = 0.10;
+pub const SLOT_SEC: f64 = 0.12;
 /// Tone length within a data slot (s).
-pub const SYMBOL_SEC: f64 = 0.09;
+pub const SYMBOL_SEC: f64 = 0.085;
 /// Length of one packet from preamble start to end of the last tone (s).
 pub const PACKET_SEC: f64 = FIRST_SLOT_SEC + SLOT_SEC * (SYMBOLS as f64 - 1.0) + SYMBOL_SEC;
 
@@ -248,6 +251,6 @@ mod tests {
 
     #[test]
     fn packet_length() {
-        assert!((PACKET_SEC - 0.89).abs() < 1e-9);
+        assert!((PACKET_SEC - 0.945).abs() < 1e-9);
     }
 }

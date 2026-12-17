@@ -9,6 +9,8 @@
 //    so the start of the preamble is not swallowed by device power-up/fade-in;
 //  * iOS: navigator.audioSession.type = 'playback' so the ringer switch doesn't mute us.
 import init, { synthesize, synthesize_wav, normalize, commands_json, StreamDecoder } from './pkg/miragift_wasm.js';
+import { setupMixer } from './mixer.js';
+import { setupSimulator } from './simulator.js';
 
 const $ = (s) => document.querySelector(s);
 let ctx = null;
@@ -54,6 +56,15 @@ function updateKeepAlive() {
   }
 }
 
+function stopCurrent() {
+  if (!current) return;
+  current.src.onended = null;
+  try { current.src.stop(); } catch (_) {}
+  current.button?.classList.remove('playing');
+  current = null;
+  $('#now').textContent = '';
+}
+
 async function play(code, button) {
   const c = await audio();
   const s = settings();
@@ -64,11 +75,9 @@ async function play(code, button) {
     $('#code-msg').textContent = String(e.message || e);
     return 0;
   }
-  if (current) {
-    current.src.onended = null;
-    try { current.src.stop(); } catch (_) {}
-    current.button?.classList.remove('playing');
-  }
+  stopCurrent();
+  mixer.stop();
+  simulator.stop();
   const buf = c.createBuffer(2, pcm.length, c.sampleRate);
   buf.copyToChannel(pcm, 0);
   buf.copyToChannel(pcm, 1);
@@ -117,6 +126,14 @@ const allGrid = document.querySelector('[data-group="all"]');
 for (const k of [...table.all].sort((a, b) => a.id - b.id)) {
   allGrid.append(button(k.code, `#${k.id}`, k.colors, k.bpm, k.strawberry ? ' 🍓' : ''));
 }
+
+const mixer = setupMixer({
+  table,
+  swatch,
+  beforePlay: () => { scanStop(); stopCurrent(); simulator.stop(); },
+  simulate: (bytes, name) => simulator.load(bytes, name),
+});
+const simulator = setupSimulator({ table, swatch, beforePlay: () => { scanStop(); stopCurrent(); mixer.stop(); } });
 
 $('#custom').addEventListener('submit', (e) => {
   e.preventDefault();

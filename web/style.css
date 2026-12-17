@@ -56,3 +56,30 @@ footer a { color: inherit; }
 .scan-table .swatch { width: 48px; }
 .scan-table input { width: 100%; font: inherit; }
 .scan-table button { padding: .1rem .5rem; }
+#mix-wave { display: block; width: 100%; height: 130px; margin-top: .5rem; border-radius: 8px; background: #0001; cursor: pointer; touch-action: manipulation; }
+#mix-seek { width: 100%; margin: .4rem 0; }
+#mix-pos { font-family: ui-monospace, monospace; min-width: 15ch; }
+#mix-cues tr.bad td { color: var(--accent); }
+#mix-cues input[type=number] { width: 9ch; }
+#mix-cues .swatch { width: 40px; }
+#mix .settings { margin: .75rem 0; }
+#mix summary { cursor: pointer; padding: .4rem 0; font-size: .85rem; }
+#mix-report { font-size: .85rem; line-height: 1.6; }
+#mix-report .warn { color: var(--accent); }
+.mix-list { max-height: 22rem; overflow-y: auto; }
+.mix-list button { white-space: nowrap; }
+#sim-stage { position: relative; margin: .5rem 0; padding: 1rem; border-radius: 10px; background: #0d0a12; color: #f3eef7; text-align: center; }
+#sim-light { width: min(200px, 55%); overflow: visible; }
+#sim-heart { fill: var(--light, #2b2730); stroke: #fff4; stroke-width: 2; }
+#sim-light.on #sim-heart { filter: drop-shadow(0 0 10px var(--light)) drop-shadow(0 0 36px var(--light)); }
+#sim-now { min-height: 1.6em; font-size: .95rem; }
+#sim-tones { display: flex; justify-content: center; gap: 5px; margin-top: .5rem; }
+#sim-tones span { min-width: 1.9em; padding: .1rem .3rem; border-radius: 5px; background: #fff1; color: #fff8; font: .8rem ui-monospace, monospace; }
+#sim-tones span.on { background: #fff; color: #0d0a12; }
+#sim-near, #sim-all { display: block; width: 100%; height: 44px; border-radius: 6px; margin-top: 6px; background: #0d0a12; cursor: pointer; }
+#sim-all { height: 26px; }
+#sim-seek { width: 100%; margin: .4rem 0; }
+#sim-pos { font-family: ui-monospace, monospace; min-width: 15ch; }
+#sim-log tr.bad { color: var(--muted); }
+#sim-log tr.cur td { background: #d6338422; }
+#sim-log .swatch { width: 40px; }

@@ -2,7 +2,7 @@
 //! created at `AudioContext.sampleRate` and start one AudioBufferSourceNode (see web/app.js).
 
 use miragift_core::decoder::Event;
-use miragift_core::{synth, Command, Decoder, DecoderConfig, SynthConfig};
+use miragift_core::{mix, synth, Command, Cue, Decoder, DecoderConfig, MixConfig, Mixer, SynthConfig};
 use wasm_bindgen::prelude::*;
 
 fn parse(code: &str) -> Result<Command, JsError> {
@@ -48,6 +48,18 @@ pub fn synthesize_wav(
 #[wasm_bindgen]
 pub fn normalize(code: &str) -> Result<String, JsError> {
     Ok(parse(code)?.to_string())
+}
+
+/// Time from the start of the preamble to the end of the last tone (s).
+#[wasm_bindgen]
+pub fn packet_sec() -> f64 {
+    miragift_core::PACKET_SEC
+}
+
+/// When each of the 8 tones (preamble first) starts, relative to the packet start (s).
+#[wasm_bindgen]
+pub fn tone_starts() -> Vec<f64> {
+    synth::packet_schedule(Command::from_bits(0)).into_iter().map(|t| t.0).collect()
 }
 
 /// Reference ID (0..127) as used by ohtake/miracle-light-controller.
@@ -135,5 +147,107 @@ impl StreamDecoder {
             })
             .collect();
         format!("[{}]", out.join(","))
+    }
+}
+
+/// When packets would be sent for cues at `times`, without any audio:
+/// `{dropped, late, packets:[{start, cue, repeat}]}`.
+#[wasm_bindgen]
+pub fn plan_json(times: &[f64], duration: f64, repeat: u32, latency_sec: f64) -> String {
+    let cues: Vec<Cue> = times.iter().map(|&time| Cue { time, command: Command::from_bits(0) }).collect();
+    let s = mix::schedule(&cues, duration, &MixConfig { repeat, latency_sec, ..Default::default() });
+    let packets: Vec<String> = s
+        .packets
+        .iter()
+        .map(|p| format!("{{\"start\":{:.3},\"cue\":{},\"repeat\":{}}}", p.start, p.cue, p.is_repeat))
+        .collect();
+    format!(
+        "{{\"dropped\":{},\"late\":{},\"packets\":[{}]}}",
+        indices_json(&s.dropped),
+        indices_json(&s.late),
+        packets.join(",")
+    )
+}
+
+fn indices_json(v: &[usize]) -> String {
+    let v: Vec<String> = v.iter().map(usize::to_string).collect();
+    format!("[{}]", v.join(","))
+}
+
+/// Embeds packets into decoded music. Usage: `new`, `add_channel` per channel, then `render`
+/// as often as needed; `channel` and `wav` return the latest mix.
+#[wasm_bindgen]
+pub struct MusicMixer {
+    sample_rate: u32,
+    loading: Vec<Vec<f32>>,
+    inner: Option<Mixer>,
+}
+
+#[wasm_bindgen]
+impl MusicMixer {
+    #[wasm_bindgen(constructor)]
+    pub fn new(sample_rate: u32) -> MusicMixer {
+        MusicMixer { sample_rate, loading: vec![], inner: None }
+    }
+
+    pub fn add_channel(&mut self, samples: Vec<f32>) {
+        self.loading.push(samples);
+    }
+
+    /// `times` are the moments the light should change (s); `codes` is comma-separated.
+    /// Returns `{music_db, tone_db, gain_db, dropped, late, packets:[{start, code, cue, repeat,
+    /// band_snr_db, band_removed, verified}]}`; `dropped`, `late` and `cue` index the input.
+    pub fn render(
+        &mut self,
+        times: &[f64],
+        codes: &str,
+        tone_offset_db: f64,
+        repeat: u32,
+        latency_sec: f64,
+    ) -> Result<String, JsError> {
+        if self.inner.is_none() {
+            let ch = std::mem::take(&mut self.loading);
+            self.inner = Some(Mixer::new(self.sample_rate, ch).map_err(|e| JsError::new(&e))?);
+        }
+        let commands: Vec<Command> =
+            codes.split(',').filter(|c| !c.is_empty()).map(parse).collect::<Result<_, _>>()?;
+        if commands.len() != times.len() {
+            return Err(JsError::new("times and codes differ in length"));
+        }
+        let cues: Vec<Cue> = times.iter().zip(commands).map(|(&time, command)| Cue { time, command }).collect();
+        let r = self.mixer()?.render(&cues, &MixConfig { tone_offset_db, repeat, latency_sec });
+        let packets: Vec<String> = r
+            .packets
+            .iter()
+            .map(|p| {
+                format!(
+                    "{{\"start\":{:.3},\"code\":\"{}\",\"cue\":{},\"repeat\":{},\"band_snr_db\":{:.1},\"band_removed\":{},\"verified\":{}}}",
+                    p.packet.start, p.packet.command, p.packet.cue, p.packet.is_repeat, p.band_snr_db, p.band_removed, p.verified
+                )
+            })
+            .collect();
+        Ok(format!(
+            "{{\"music_db\":{:.1},\"tone_db\":{:.1},\"gain_db\":{:.2},\"dropped\":{},\"late\":{},\"packets\":[{}]}}",
+            r.music_db,
+            r.tone_db,
+            r.gain_db,
+            indices_json(&r.dropped),
+            indices_json(&r.late),
+            packets.join(",")
+        ))
+    }
+
+    /// One channel of the latest mix, for playback.
+    pub fn channel(&mut self, index: usize) -> Result<Vec<f32>, JsError> {
+        Ok(self.mixer()?.channel(index))
+    }
+
+    /// The latest mix as a 16- or 24-bit WAV file.
+    pub fn wav(&mut self, bits: u16) -> Result<Vec<u8>, JsError> {
+        self.mixer()?.to_wav(bits).map_err(|e| JsError::new(&e))
+    }
+
+    fn mixer(&mut self) -> Result<&mut Mixer, JsError> {
+        self.inner.as_mut().ok_or_else(|| JsError::new("call render first"))
     }
 }
