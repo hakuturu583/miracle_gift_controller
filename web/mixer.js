@@ -365,7 +365,10 @@ export function setupMixer(table) {
       });
       const btn = (text, title, f) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.title = title; b.setAttribute('aria-label', title); b.addEventListener('click', f); return b; };
       td(time, ' 秒');
-      td(swatch(k.colors, k.bpm));
+      const recolor = btn('', `色を変える（${label(c.code)}）`, () => openRecolor(c));
+      recolor.className = 'recolor';
+      recolor.append(swatch(k.colors));
+      td(recolor);
       const msg = problem(i);
       td(`${label(c.code)} ${c.code}${msg ? `　${msg}` : ''}`);
       td(btn('移動', 'この1.5秒前へ移動', () => player.seek(c.t - 1.5)), btn('×', 'この指令を消す', () => { cues.splice(cues.indexOf(c), 1); changed(); }));
@@ -374,14 +377,43 @@ export function setupMixer(table) {
     }));
   }
 
-  for (const n of table.named.filter((x, i, a) => a.findIndex((y) => y.code === x.code) === i)) {
+  const palette = (pick) => table.named.filter((x, i, a) => a.findIndex((y) => y.code === x.code) === i).map((n) => {
     const b = document.createElement('button');
-    b.type = 'button'; b.className = 'cmd';
+    b.type = 'button'; b.className = 'cmd'; b.dataset.code = n.code;
     const name = document.createElement('span'); name.className = 'name'; name.textContent = n.name;
-    b.append(swatch(n.colors, n.bpm), name);
-    b.addEventListener('click', () => add(n.code));
-    $('#mix-palette').append(b);
+    b.append(swatch(n.colors), name);
+    b.addEventListener('click', () => pick(n.code));
+    return b;
+  });
+  $('#mix-palette').append(...palette(add));
+
+  // Changing the colour of a command that is already placed; its time stays as it is.
+  let recoloring = null; // the command the dialog is open for
+  function openRecolor(c) {
+    recoloring = c;
+    $('#recolor-title').textContent = `${c.t.toFixed(2)} 秒の色を変える`;
+    $('#recolor-code').value = c.code;
+    $('#recolor-msg').textContent = '';
+    for (const b of $('#recolor-palette').children) {
+      if (b.dataset.code === c.code) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+    }
+    $('#recolor').showModal();
   }
+  function recolorTo(code) {
+    const c = recoloring;
+    $('#recolor').close();
+    if (!cues.includes(c) || c.code === code) return;
+    c.code = code;
+    changed();
+    // The list was rebuilt: put the focus back on the same command.
+    $('#mix-cues').children[cues.indexOf(c)]?.querySelector('.recolor').focus({ preventScroll: true });
+  }
+  $('#recolor-palette').append(...palette(recolorTo));
+  $('#recolor-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    try { recolorTo(normalize($('#recolor-code').value)); } catch (err) { $('#recolor-msg').textContent = String(err.message || err); }
+  });
+  $('#recolor-cancel').addEventListener('click', () => $('#recolor').close());
   $('#mix-code-form').addEventListener('submit', (e) => {
     e.preventDefault();
     try { add(normalize($('#mix-code').value)); } catch (err) { say(line(String(err.message || err), 'warn')); }
