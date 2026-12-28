@@ -18,6 +18,7 @@
     <p class="note">MP3 などの音源、信号入りの WAV、MIDI、保存したプロジェクト（.miragift）を選べます。ファイルはこの端末の中だけで処理し、どこにも送信しません。</p>
     <!-- No "accept": iOS greys out .miragift files when one is given. -->
     <input type="file" id="mix-file" aria-label="開くファイル">
+    <span class="drive" data-for="mix-file"></span>
     <form id="new-form"><span class="note">または</span> <label>長さ（秒） <input type="number" id="new-length" min="5" max="1800" step="1" value="180"></label> <button type="submit">音源なしで信号だけ作る</button></form>
     <div id="load-msg" class="warn" aria-live="polite"></div>
     <div id="mix-info" class="note" aria-live="polite"></div>
@@ -45,7 +46,7 @@
       <details id="merge">
         <summary>MIDI・別の信号・音源を合わせる</summary>
         <p><label for="audio-file" id="audio-label">音源を差し替える（指令はそのまま）</label><br><input type="file" id="audio-file"></p>
-        <p><label for="merge-file">MIDI や別に作った信号を入れる（.mid、.miragift、信号入りの WAV）</label><br><input type="file" id="merge-file"></p>
+        <p><label for="merge-file">MIDI や別に作った信号を入れる（.mid、.miragift、信号入りの WAV）</label><br><input type="file" id="merge-file"> <span class="drive" data-for="merge-file"></span></p>
         <div id="merge-info" class="note" aria-live="polite"></div>
         <div id="merge-form" hidden>
           <div id="merge-midi">

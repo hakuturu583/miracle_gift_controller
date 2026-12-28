@@ -22,6 +22,7 @@ python3 -m http.server 8765 -d web           # http://localhost:8765/
 node tools/wasm_smoke.mjs                    # WASM 版の往復テスト
 node tools/midi_test.mjs                     # MIDI の読み込みと小節分割のテスト
 node tools/editor_smoke.mjs                  # 編集画面のテスト（Playwright と、上のサーバーの起動が必要）
+node tools/drive_smoke.mjs                   # Google ドライブから開くテスト（同上。Google 側は模擬）
 ```
 
 スマホから使うには `web/` を HTTPS で配信してください（GitHub Pages など）。
@@ -70,6 +71,20 @@ Web UI で、MP3 などに制御信号を重ねて WAV に書き出せます。�
 
 * **プロジェクト（`.miragift`）**: 元の音源ファイルをそのまま、指令・設定と一緒に保存する。何度保存しても劣化しない。編集を続けるならこちらを使う
 * **信号入りの WAV**: 書き出した WAV などを選ぶと、入っている信号を読み取って指令に戻す。元の信号は、その前後だけ 18.25〜19.75 kHz を取り除いて消すため、その部分の高音はわずかに失われる。「光るのが遅いときの補正」は WAV から分からないので 0 に戻る
+
+### Google ドライブから開く
+
+「Google ドライブから開く」を押すと、ログインして選んだファイル（`.miragift` のほか、音源や MIDI も可）を読み込める。使う権限は `drive.file` だけで、選んだファイル以外は読めない。
+
+ボタンは [`web/config.js`](web/config.js) を設定するまで表示されない。設定は [Google Cloud コンソール](https://console.cloud.google.com/)で 1 度だけ行う。
+
+1. プロジェクトを作り、「Google Drive API」と「Google Picker API」を有効にする
+2. OAuth 同意画面を「外部」で作り、スコープに `https://www.googleapis.com/auth/drive.file` を加える。自分以外も使うなら「本番環境」に公開する（テスト中は登録したテストユーザーしか使えない）
+3. 認証情報で「OAuth クライアント ID」（ウェブ アプリケーション）を作り、「承認済みの JavaScript 生成元」に配信元（例: `https://<ユーザー名>.github.io`。手元で試すなら `http://localhost:8765` も）を加える
+4. 同じプロジェクトで「API キー」を作り、API の制限を「Google Picker API」にする。サイトの制限（HTTP リファラー）もかける場合は、配信元の URL を許可する
+5. 2 つの値を `web/config.js` に書く。どちらもページに載る公開の値で、秘密ではない（クライアント シークレットは使わないので書かない）
+
+設定しなくても、Google ドライブのアプリを入れたスマホなら、通常のファイル選択の画面からドライブのファイルを選べることが多い。
 
 ## CLI
 
