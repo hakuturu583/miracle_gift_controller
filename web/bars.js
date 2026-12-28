@@ -1,26 +1,48 @@
 // Bar-by-bar preview for the mixer: splits the song at a given BPM, plays one bar at a time and
 // shows what the light does in it.
-import { colorAt, lastAt } from './simulator.js';
+import { colorAt, lastAt } from './light.js';
+import { timeAt } from './midi.js';
 
 const $ = (s) => document.querySelector(s);
 const SLIVER = 0.05; // shorter pieces at either end of the song join the neighbouring bar (s)
+const MAX_BARS = 5000;
 
 /**
- * Bars as `[{ n, head, from, to }]`. Bar 1 starts at `offset`; earlier bars count down 0, -1, ...
- * `head` is where the first beat is, `from..to` the part inside the song. Edges lie on whole
- * samples: starting or looping between samples makes browsers interpolate, which damages tones
- * this close to Nyquist.
+ * Bars as `[{ n, from, to, beats }]`. Bar 1 starts at `offset`; earlier bars count down 0, -1, ...
+ * `from..to` is the part inside the song, `beats` the time of every beat (the first may lie before
+ * the song). `tempoMap` (see midi.js) replaces `bpm` and `beats` when given.
+ *
+ * Edges lie on whole samples: starting or looping between samples makes browsers interpolate,
+ * which damages tones this close to Nyquist.
  */
-export function splitBars({ bpm, beats, offset }, duration, rate) {
-  const len = (60 / bpm) * beats, bars = [];
-  const snap = (t) => Math.round(t * rate) / rate;
-  for (let k = -Math.ceil(offset / len - 1e-9); offset + k * len < duration; k++) {
-    const head = offset + k * len;
-    bars.push({ n: k + 1, head, from: snap(Math.max(0, head)), to: snap(Math.min(duration, head + len)) });
+export function splitBars({ bpm, beats, offset, tempoMap }, duration, rate) {
+  const { tempos, meters } = tempoMap ?? { tempos: [{ q: 0, bpm }], meters: [{ q: 0, num: beats, den: 4 }] };
+  const snap = (t) => Math.round(t * rate) / rate, bars = [];
+  const push = (n, times, end) => {
+    if (end > 0) bars.push({ n, from: snap(Math.max(0, times[0])), to: snap(Math.min(duration, end)), beats: times });
+  };
+  // Before bar 1 the first tempo and time signature apply.
+  const beat = ((60 / tempos[0].bpm) * 4) / meters[0].den, len = beat * meters[0].num;
+  for (let k = Math.ceil(offset / len - 1e-9); k > 0; k--) {
+    const head = offset - k * len;
+    push(1 - k, Array.from({ length: meters[0].num }, (_, i) => head + i * beat), head + len);
+  }
+  for (let q = 0, n = 1, m = 0; offset + timeAt(tempos, q) < duration && n <= MAX_BARS; n++) {
+    while (meters[m + 1]?.q <= q + 1e-9) m++;
+    const { num, den } = meters[m], end = Math.min(q + (num * 4) / den, meters[m + 1]?.q ?? Infinity);
+    const times = [];
+    for (let k = 0; q + (k * 4) / den < end - 1e-9; k++) times.push(offset + timeAt(tempos, q + (k * 4) / den));
+    push(n, times, offset + timeAt(tempos, end));
+    q = end;
   }
   if (bars.length > 1 && bars[0].to - bars[0].from < SLIVER) { bars.shift(); bars[0].from = 0; }
   if (bars.length > 1 && bars.at(-1).to - bars.at(-1).from < SLIVER) { const { to } = bars.pop(); bars.at(-1).to = to; }
   return bars;
+}
+
+function validMap(m) {
+  const sorted = (a) => Array.isArray(a) && a[0]?.q === 0 && a.every((x, i) => Number.isFinite(x.q) && (!i || x.q > a[i - 1].q));
+  return !!m && sorted(m.tempos) && sorted(m.meters) && m.tempos.every((t) => t.bpm > 0 && Number.isFinite(t.bpm)) && m.meters.every((x) => x.num >= 1 && x.den >= 1);
 }
 
 /** `play(rangeAt)` renders and plays the mix; `label(code)` names a command. */
@@ -30,6 +52,7 @@ export function setupBars({ player, play, label, saved, peakBlock }) {
   let states = [];
   let cues = [];
   let shown = -1;
+  let tempoMap = null;
   const num = (id) => parseFloat($(id).value);
 
   const settings = () => ({
@@ -37,6 +60,7 @@ export function setupBars({ player, play, label, saved, peakBlock }) {
     beats: Math.round(num('#bar-beats')) || 4,
     offset: num('#bar-offset') || 0,
     mode: $('#bar-mode').value,
+    ...(tempoMap ? { tempoMap } : {}),
   });
   const indexAt = (t) => Math.max(0, lastAt(bars, t + 1e-6, (b) => b.from));
   const rangeAt = (t) => {
@@ -46,13 +70,16 @@ export function setupBars({ player, play, label, saved, peakBlock }) {
 
   function split() {
     const s = settings();
-    const ok = s.bpm >= 20 && s.bpm <= 400 && s.beats >= 1 && s.beats <= 16 && s.offset >= 0 && s.offset < song.duration;
+    const ok = (tempoMap || (s.bpm >= 20 && s.bpm <= 400 && s.beats >= 1 && s.beats <= 16)) && s.offset < song.duration;
     bars = ok ? splitBars(s, song.duration, song.rate) : [];
     $('#bar-body').hidden = !ok;
-    $('#bar-msg').textContent = ok || !$('#bar-bpm').value ? '' : 'BPM は 20〜400、拍子は 1〜16、1小節目の頭は曲の範囲内で指定してください';
-    $('#bar-dots').replaceChildren(...Array.from({ length: ok ? s.beats : 0 }, (_, i) => {
-      const d = document.createElement('span'); d.textContent = i + 1; return d;
-    }));
+    for (const id of ['#bar-bpm', '#bar-beats']) $(id).disabled = !!tempoMap;
+    $('#bar-map').hidden = !tempoMap;
+    if (tempoMap) {
+      const t = tempoMap.tempos.map((x) => Math.round(x.bpm)), lo = Math.min(...t), hi = Math.max(...t);
+      $('#bar-map-text').textContent = `MIDI のテンポと拍子を使っています（♩＝${lo === hi ? lo : `${lo}〜${hi}`}）`;
+    }
+    $('#bar-msg').textContent = ok ? '' : !$('#bar-bpm').value ? 'BPM を入れると、小節ごとに区切って再生できます。' : 'BPM は 20〜400、拍子は 1〜16、1小節目の頭は曲の範囲内で指定してください';
     $('#bar-list').replaceChildren(...bars.map((b, i) => {
       const el = document.createElement('button');
       el.type = 'button';
@@ -80,8 +107,6 @@ export function setupBars({ player, play, label, saved, peakBlock }) {
     draw();
   }
 
-  const beatLen = () => 60 / settings().bpm;
-
   function draw() {
     if (!bars.length || $('#mix-body').hidden) return;
     const t = player.now(), i = indexAt(t), b = bars[i];
@@ -92,9 +117,12 @@ export function setupBars({ player, play, label, saved, peakBlock }) {
     light.classList.toggle('on', !!color);
     if (color) light.style.setProperty('--light', color); else light.style.removeProperty('--light');
     const st = states[lastAt(states, t, (x) => x.t)];
-    $('#bar-now').textContent = `${b.n}小節目　${st ? label(st.code) : '指令なし'}`;
-    const beat = Math.floor((t - b.head) / beatLen() + 1e-6);
-    [...$('#bar-dots').children].forEach((d, k) => d.classList.toggle('on', k === beat));
+    $('#bar-now').textContent = `${b.n}小節目　${st ? label(st.code) : 'off'}`;
+    const beat = lastAt(b.beats, t + 1e-6, (x) => x), dots = $('#bar-dots');
+    if (dots.children.length !== b.beats.length) {
+      dots.replaceChildren(...b.beats.map((_, k) => { const d = document.createElement('span'); d.textContent = k + 1; return d; }));
+    }
+    [...dots.children].forEach((d, k) => d.classList.toggle('on', k === beat));
     if (i !== shown) {
       const list = $('#bar-list'), el = list.children[i];
       list.querySelector('.cur')?.classList.remove('cur');
@@ -125,7 +153,7 @@ export function setupBars({ player, play, label, saved, peakBlock }) {
       if (c) { g.fillStyle = c; g.fillRect(i, H - 22, 1.5, 22); }
     }
     g.fillStyle = '#fff5';
-    for (let k = 0, s = b.head; s < b.to - 1e-6; s = b.head + ++k * beatLen()) if (s >= b.from - 1e-6) g.fillRect(x(s), 0, 1, H - 22);
+    for (const s of b.beats) if (s >= b.from - 1e-6 && s < b.to) g.fillRect(x(s), 0, 1, H - 22);
     g.fillStyle = '#ff7ab8';
     for (const c of cues) if (c.t >= b.from && c.t < b.to) g.fillRect(x(c.t) - 1, 0, 3, H);
     g.fillStyle = '#000'; g.fillRect(x(t) - 2, 0, 4, H);
@@ -155,15 +183,21 @@ export function setupBars({ player, play, label, saved, peakBlock }) {
     $('#bar-offset').value = player.now().toFixed(3);
     edited();
   });
+  $('#bar-map-clear').addEventListener('click', () => {
+    $('#bar-bpm').value = Math.round(tempoMap.tempos[0].bpm * 1000) / 1000;
+    tempoMap = null;
+    edited();
+  });
   new ResizeObserver(draw).observe(cv);
 
   return {
     settings,
     draw,
     /** Start times of the bars, for the main timeline. */
-    get starts() { return bars.map((b) => b.head).filter((t) => t >= 0); },
+    get starts() { return bars.filter((b) => b.beats[0] >= 0).map((b) => b.beats[0]); },
     load(newSong, s) {
       song = newSong;
+      tempoMap = validMap(s?.tempoMap) ? s.tempoMap : null;
       $('#bar-bpm').value = s?.bpm ?? '';
       $('#bar-beats').value = s?.beats ?? 4;
       $('#bar-offset').value = s?.offset ?? 0;

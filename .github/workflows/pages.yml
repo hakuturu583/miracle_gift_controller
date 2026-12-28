@@ -29,6 +29,8 @@ jobs:
         run: wasm-pack build crates/miragift-wasm --target web --release --out-dir ../../web/pkg --no-typescript
       - name: Drop wasm-pack's .gitignore so pkg/ is uploaded
         run: rm -f web/pkg/.gitignore
+      - name: Test
+        run: node tools/wasm_smoke.mjs && node tools/midi_test.mjs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

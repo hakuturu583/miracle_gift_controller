@@ -1,4 +1,4 @@
-// Decoding and playback shared by the mixer and the simulator.
+// Audio decoding and playback for the editor.
 
 /** Sample rate from the file header (MP3, WAV, FLAC), or null when it cannot be told. */
 export function headerRate(bytes) {

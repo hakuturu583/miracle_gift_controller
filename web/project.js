@@ -78,14 +78,13 @@ export async function isProject(blob) {
   return b[0] === 0x50 && b[1] === 0x4b && b[2] === 3 && b[3] === 4;
 }
 
-/** `audio` is the original file, `edit` everything else worth keeping (plain JSON). */
+/** `audio` is the original file, or null for signals only; `edit` everything else worth keeping (plain JSON). */
 export async function packProject(name, audio, edit) {
   const path = `audio/${name.replace(/[\\/]/g, '_')}`;
-  const json = JSON.stringify({ format: FORMAT, version: VERSION, audio: { path, name }, ...edit }, null, 2);
-  return zip([
-    { name: 'project.json', bytes: new TextEncoder().encode(json) },
-    { name: path, bytes: new Uint8Array(await audio.arrayBuffer()) },
-  ]);
+  const json = JSON.stringify({ format: FORMAT, version: VERSION, name, audio: audio ? { path, name } : null, ...edit }, null, 2);
+  const files = [{ name: 'project.json', bytes: new TextEncoder().encode(json) }];
+  if (audio) files.push({ name: path, bytes: new Uint8Array(await audio.arrayBuffer()) });
+  return zip(files);
 }
 
 /** Returns `{ name, audio, edit }`, the arguments given to `packProject`. */
@@ -100,7 +99,9 @@ export async function unpackProject(blob) {
   }
   if (edit?.format !== FORMAT) throw new Error('ミラギフ棒コントローラーのプロジェクトではありません');
   if (!(edit.version <= VERSION)) throw new Error('新しい版で保存されたプロジェクトです。ページを再読み込みしてください');
-  const read = files.get(edit.audio?.path);
+  const name = String(edit.name || edit.audio?.name || 'audio');
+  if (!edit.audio) return { name, audio: null, edit };
+  const read = files.get(edit.audio.path);
   if (!read) throw new Error('プロジェクトに音源が入っていません');
-  return { name: String(edit.audio.name || 'audio'), audio: new Blob([await read()]), edit };
+  return { name, audio: new Blob([await read()]), edit };
 }
