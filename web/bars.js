@@ -2,6 +2,7 @@
 // shows what the light does in it.
 import { colorAt, lastAt } from './light.js';
 import { timeAt } from './midi.js';
+import { setText } from './player.js';
 
 const $ = (s) => document.querySelector(s);
 const SLIVER = 0.05; // shorter pieces at either end of the song join the neighbouring bar (s)
@@ -45,8 +46,9 @@ function validMap(m) {
   return !!m && sorted(m.tempos) && sorted(m.meters) && m.tempos.every((t) => t.bpm > 0 && Number.isFinite(t.bpm)) && m.meters.every((x) => x.num >= 1 && x.den >= 1);
 }
 
-/** `play(rangeAt)` renders and plays the mix; `label(code)` names a command. */
-export function setupBars({ player, play, label, saved, peakBlock }) {
+/** `play(rangeAt)` renders and plays the mix, or stops it; `label(code)` names a command. `busy()` is
+ *  true while playback is being prepared. */
+export function setupBars({ player, play, busy, label, saved, peakBlock }) {
   let song = null;
   let bars = [];
   let states = [];
@@ -107,22 +109,28 @@ export function setupBars({ player, play, label, saved, peakBlock }) {
     draw();
   }
 
-  function draw() {
-    if (!bars.length || $('#mix-body').hidden) return;
-    const t = player.now(), i = indexAt(t), b = bars[i];
-    $('#bar-play').textContent = player.playing ? '■ 停止' : '▶ この小節を再生';
-    $('#bar-prev').disabled = i === 0;
-    $('#bar-next').disabled = i === bars.length - 1;
+  /** The light, with or without bars. */
+  function drawLight(t, b) {
     const color = colorAt(states, t), light = $('#bar-light');
     light.classList.toggle('on', !!color);
     if (color) light.style.setProperty('--light', color); else light.style.removeProperty('--light');
     const st = states[lastAt(states, t, (x) => x.t)];
-    $('#bar-now').textContent = `${b.n}小節目　${st ? label(st.code) : 'off'}`;
-    const beat = lastAt(b.beats, t + 1e-6, (x) => x), dots = $('#bar-dots');
-    if (dots.children.length !== b.beats.length) {
-      dots.replaceChildren(...b.beats.map((_, k) => { const d = document.createElement('span'); d.textContent = k + 1; return d; }));
+    setText($('#bar-now'), `${b ? `${b.n}小節目　` : ''}${st ? label(st.code) : 'off'}`);
+    const beats = b?.beats ?? [], beat = lastAt(beats, t + 1e-6, (x) => x), dots = $('#bar-dots');
+    if (dots.children.length !== beats.length) {
+      dots.replaceChildren(...beats.map((_, k) => { const d = document.createElement('span'); d.textContent = k + 1; return d; }));
     }
     [...dots.children].forEach((d, k) => d.classList.toggle('on', k === beat));
+  }
+
+  function draw() {
+    if (!song || $('#mix-body').hidden) return;
+    const t = player.now(), i = indexAt(t), b = bars[i];
+    drawLight(t, b);
+    if (!b) return;
+    setText($('#bar-play'), player.playing || busy() ? '■ 停止' : '▶ この小節を再生');
+    $('#bar-prev').disabled = i === 0;
+    $('#bar-next').disabled = i === bars.length - 1;
     if (i !== shown) {
       const list = $('#bar-list'), el = list.children[i];
       list.querySelector('.cur')?.classList.remove('cur');
@@ -139,6 +147,7 @@ export function setupBars({ player, play, label, saved, peakBlock }) {
   const cv = $('#bar-wave');
   function drawBar(b, t) {
     const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight, w = b.to - b.from;
+    if (!W) return; // folded away
     if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     const g = cv.getContext('2d'), x = (s) => ((s - b.from) / w) * W;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -164,7 +173,7 @@ export function setupBars({ player, play, label, saved, peakBlock }) {
   $('#bar-prev').addEventListener('click', () => step(-1));
   $('#bar-next').addEventListener('click', () => step(1));
   $('#bar-play').addEventListener('click', () => {
-    if (!player.playing) player.seek(bars[indexAt(player.now())].from);
+    if (!player.playing && !busy()) player.seek(bars[indexAt(player.now())].from);
     play(rangeAt);
   });
   cv.addEventListener('click', (e) => {

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { isMidi, parseMidi, timeAt } from '../web/midi.js';
 import { splitBars } from '../web/bars.js';
+import { byMelody } from '../web/melody.js';
 import { barsFromTempoMap } from '../web/merge.js';
 
 const u32 = (n) => [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255];
@@ -22,7 +23,7 @@ export function sampleMidi() {
 
 const toBuffer = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
 const m = parseMidi(toBuffer(sampleMidi()));
-assert.deepEqual(m.tracks.map((t) => [t.name, t.channel, t.notes]), [
+assert.deepEqual(m.tracks.map((t) => [t.name, t.channel, t.notes.map(({ t: at, note }) => ({ t: at, note }))]), [
   ['melody', 1, [{ t: 0, note: 60 }]],
   ['色', 2, [{ t: 2, note: 98 }, { t: 4, note: 1 }, { t: 7, note: 96 }]],
 ]);
@@ -44,6 +45,22 @@ const cut = parseMidi(toBuffer(sampleMidi().subarray(0, -20)));
 assert.deepEqual([cut.damaged, m.damaged, cut.tracks[0].notes.length], [true, false, 1]);
 const loose = file(480, track([0, 0x90, 60, 1], [0, 0xff, 1, 1, 65], [...vlq(480), 61, 1]));
 const riff = Buffer.concat([Buffer.from('RIFF\0\0\0\0RMIDdata\0\0\0\0', 'latin1'), loose]);
-for (const f of [loose, riff]) assert.deepEqual(parseMidi(toBuffer(f)).tracks[0].notes, [{ t: 0, note: 60 }, { t: 0.5, note: 61 }]);
+for (const f of [loose, riff]) assert.deepEqual(parseMidi(toBuffer(f)).tracks[0].notes.map((n) => [n.t, n.note]), [[0, 60], [0.5, 61]]);
 assert.ok(isMidi(toBuffer(riff)) && !isMidi(toBuffer(Buffer.from('RIFF\0\0\0\0WAVEfmt '))));
+// Lengths: ended by velocity 0, by note-off, and by the end of the track.
+assert.deepEqual(m.tracks.map((t) => t.notes.map((n) => n.length)), [[0.5], [0.5, 3, 0]]);
+
+// Melody guess: a tune against chords, a bass line and drums, none of them named.
+const notes = (list) => list.map(([t, note, length = 0.4]) => ({ t, note, length }));
+const seq = (n, f) => notes(Array.from({ length: n }, (_, i) => f(i)).flat());
+const tune = [72, 74, 76, 79, 77, 76, 74, 71, 69, 72, 81, 79];
+const band = [
+  { name: 'トラック 1', channel: 10, program: null, notes: seq(400, (i) => [[i * 0.25, 36 + (i % 3) * 2, 0.05]]) },
+  { name: 'トラック 2', channel: 1, program: 0, notes: seq(50, (i) => [60, 64, 67].map((p) => [i * 2, p + (i % 4), 1.9])) },
+  { name: 'トラック 3', channel: 2, program: 33, notes: seq(100, (i) => [[i, 36 + (i % 5), 0.9]]) },
+  { name: 'トラック 4', channel: 3, program: 73, notes: seq(150, (i) => [[i * 0.6, tune[(i * 5) % 12]]]) },
+];
+assert.equal(byMelody({ tracks: band, duration: 100 })[0].channel, 3);
+assert.equal(byMelody({ tracks: band, duration: 100 }).at(-1).channel, 10);
+assert.equal(byMelody({ tracks: band.map((t) => (t.channel === 1 ? { ...t, name: '主旋律' } : t)), duration: 100 })[0].channel, 1);
 console.log('midi ok');

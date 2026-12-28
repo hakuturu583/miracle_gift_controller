@@ -56,15 +56,18 @@ footer a { color: inherit; }
 #load-msg, #mix-report .warn { color: var(--accent); }
 .mix-list { max-height: 22rem; overflow-y: auto; }
 .mix-list button { white-space: nowrap; }
-.light-stage { position: relative; margin: .5rem 0; padding: 1rem; border-radius: 10px; background: #0d0a12; color: #f3eef7; text-align: center; }
+.light-stage { position: relative; margin: .5rem 0; padding: .8rem .8rem .5rem; border-radius: 10px; background: #0d0a12; color: #f3eef7; text-align: center; }
 .light { width: min(200px, 55%); overflow: visible; }
 .heart { fill: var(--light, #2b2730); stroke: #fff4; stroke-width: 2; }
 .light.on .heart { filter: drop-shadow(0 0 10px var(--light)) drop-shadow(0 0 36px var(--light)); }
-#bars, #merge { margin: .75rem 0; padding-top: .25rem; border-top: 1px solid #8884; }
-#bars h3, #merge h3 { font-size: .95rem; margin: .5rem 0; }
-#bar-light { width: min(130px, 40%); }
+#mix-body > details { border-top: 1px solid #8884; margin-top: .6rem; padding-top: .3rem; }
+#mix-body > details > summary { font-size: 1rem; font-weight: 600; }
+#mix-body h2 { border-top: 1px solid #8884; padding-top: .7rem; margin-top: .8rem; }
+#merge p { font-size: .85rem; }
+#save > div { margin: .4rem 0; }
+#bar-light { height: 120px; width: auto; }
 #bar-now { min-height: 1.6em; font-size: .95rem; }
-#bar-dots { display: flex; justify-content: center; flex-wrap: wrap; gap: 5px; margin: .3rem 0 .6rem; }
+#bar-dots { display: flex; justify-content: center; flex-wrap: wrap; gap: 5px; margin: .2rem 0; }
 #bar-dots span { min-width: 1.9em; padding: .1rem .3rem; border-radius: 5px; background: #fff1; color: #fff8; font: .8rem ui-monospace, monospace; }
 #bar-dots span.on { background: #fff; color: #0d0a12; }
 #bar-wave { display: block; width: 100%; height: 104px; border-radius: 6px; background: #000; cursor: pointer; }
@@ -76,4 +79,7 @@ footer a { color: inherit; }
 #new-length { width: 5em; }
 #merge h4 { font-size: .85rem; margin: .6rem 0 .3rem; }
 #merge-tracks, #merge-notes { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .35rem; max-height: 16rem; overflow-y: auto; font-size: .85rem; }
+#merge-tracks > div { display: flex; align-items: center; gap: .5rem; }
+#merge-tracks button { white-space: nowrap; font-size: .8rem; min-width: 6em; }
+#merge-tracks button.on { border-color: var(--accent); color: var(--accent); }
 #merge-notes select { max-width: 11rem; }

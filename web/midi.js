@@ -24,9 +24,11 @@ function text(bytes) {
 }
 
 /**
- * Returns `{ tempoMap, duration, tracks, damaged }`. A damaged file is read as far as possible. `tempoMap` is `{ tempos: [{ q, bpm }], meters: [{ q, num, den }] }`
- * (bpm counts quarter notes), or null for files timed in seconds. Each track is one channel of one
- * MIDI track with at least one note: `{ name, channel, notes: [{ t, note }] }`, sorted by time.
+ * Returns `{ tempoMap, duration, tracks, damaged }`. A damaged file is read as far as possible.
+ * `tempoMap` is `{ tempos: [{ q, bpm }], meters: [{ q, num, den }] }` (bpm counts quarter notes), or
+ * null for files timed in seconds. Each track is one channel of one MIDI track with at least one
+ * note: `{ name, channel, program, notes: [{ t, length, note }] }`, sorted by time; `program` is
+ * the first instrument chosen (0-127), or null.
  */
 export function parseMidi(file) {
   const buffer = file.slice(Math.max(0, midiStart(file)));
@@ -39,6 +41,7 @@ export function parseMidi(file) {
   if (!division || (smpte && !perSecond)) throw new Error('MIDI ファイルが壊れています');
 
   const tempos = [], meters = [], tracks = [];
+  const programs = new Map(); // channel -> first program in any track
   let last = 0, damaged = false;
   for (let o = 8 + v.getUint32(4), index = 0; o + 8 <= bytes.length;) {
     const start = o + 8, next = start + v.getUint32(o + 4), end = Math.min(next, bytes.length);
@@ -48,7 +51,7 @@ export function parseMidi(file) {
     if (next > end) damaged = true;
     index++;
     let p = start, tick = 0, running = 0, name = '';
-    const channels = new Map();
+    const channels = new Map(), own = new Map(), held = new Map();
     const byte = () => { if (p >= end) throw new RangeError(); return bytes[p++]; };
     const varLen = () => { let n = 0, b; do { b = byte(); n = n * 128 + (b & 127); } while (b & 128); return n; };
     const event = () => { // returns false at the end of the track
@@ -69,10 +72,21 @@ export function parseMidi(file) {
         running = status;
         const a = byte(), kind = status >> 4;
         const b = kind === 0xc || kind === 0xd ? 0 : byte();
+        const ch = status & 15, key = ch * 128 + (a & 127);
+        if (kind === 0xc) {
+          if (!own.has(ch)) own.set(ch, a & 127);
+          if (!programs.has(ch)) programs.set(ch, a & 127);
+        }
+        if (kind === 8 || kind === 9) {
+          // A note lasts until its note-off, or until it is struck again.
+          if (held.has(key)) held.get(key).end = tick;
+          held.delete(key);
+        }
         if (kind === 9 && b > 0) {
-          const ch = status & 15;
           if (!channels.has(ch)) channels.set(ch, []);
-          channels.get(ch).push({ tick, note: a & 127 });
+          const n = { tick, end: null, note: a & 127 };
+          held.set(key, n);
+          channels.get(ch).push(n);
         }
       } else throw new RangeError();
       return true;
@@ -82,7 +96,8 @@ export function parseMidi(file) {
       damaged = true;
     }
     last = Math.max(last, tick);
-    for (const [ch, notes] of channels) tracks.push({ name: name || `トラック ${index}`, channel: ch + 1, notes });
+    for (const n of held.values()) n.end = tick;
+    for (const [ch, notes] of channels) tracks.push({ name: name || `トラック ${index}`, channel: ch + 1, program: own.get(ch) ?? null, notes });
   }
 
   // Of several events at one position the last one counts; before the first one, MIDI's defaults.
@@ -97,7 +112,10 @@ export function parseMidi(file) {
   };
   const tempoMap = smpte ? null : { tempos: clean(tempos, { bpm: 120 }), meters: clean(meters, { num: 4, den: 4 }) };
   const seconds = (tick) => (smpte ? tick / perSecond : timeAt(tempoMap.tempos, tick / division));
-  for (const t of tracks) t.notes = t.notes.map((n) => ({ t: seconds(n.tick), note: n.note }));
+  for (const t of tracks) {
+    t.program ??= programs.get(t.channel - 1) ?? null;
+    t.notes = t.notes.map((n) => ({ t: seconds(n.tick), length: seconds(n.end) - seconds(n.tick), note: n.note }));
+  }
   return { tempoMap, duration: seconds(last), tracks, damaged };
 }
 

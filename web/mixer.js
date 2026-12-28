@@ -8,7 +8,7 @@ import { setupBars } from './bars.js';
 import { lightStates } from './light.js';
 import { setupMerge } from './merge.js';
 import { isMidi, parseMidi } from './midi.js';
-import { clock, createPlayer, decodeAudio } from './player.js';
+import { clock, createPlayer, decodeAudio, setText } from './player.js';
 import { isProject, packProject, unpackProject } from './project.js';
 
 const $ = (s) => document.querySelector(s);
@@ -51,14 +51,17 @@ export function setupMixer(table) {
   let cues = []; // { t, code }, sorted by t
   let plan = { dropped: [], late: [], packets: [] };
   let report = null; // result of the latest render; null when cues or settings changed since
+  let merged = null; // the commands as the last merge left them (JSON)
   let span = 0; // visible seconds; 0 = whole song
   let loadToken = 0;
-  const player = createPlayer(() => {
-    $('#mix-play').textContent = player.playing ? '■ 停止' : '▶ 信号入りで試聴';
+  let preparing = null; // set while playback is being prepared; see `play`
+  const refresh = () => {
+    setText($('#mix-play'), player.playing ? '■ 停止' : preparing ? '準備中…（押すと中止）' : '▶ 再生');
     draw();
-  });
+  };
+  const player = createPlayer(refresh);
   const label = (code) => { const k = byCode.get(code); return `${nameOf.get(code) ?? `#${k.id}`}${k.strawberry ? ' 🍓' : ''}`; };
-  const bars = setupBars({ player, play: (rangeAt) => play(rangeAt), label, saved: () => { store(); draw(); }, peakBlock: PEAK_BLOCK });
+  const bars = setupBars({ player, play: (rangeAt) => play(rangeAt), busy: () => !!preparing, label, saved: () => { store(); draw(); }, peakBlock: PEAK_BLOCK });
 
   const opts = () => ({
     offset: parseFloat($('#mix-offset').value) || 0,
@@ -123,6 +126,7 @@ export function setupMixer(table) {
    */
   async function open(make, edit) {
     const my = ++loadToken, before = $('#mix-info').textContent;
+    preparing = null;
     player.stop();
     $('#mix-body').hidden = true;
     $('#mix-info').textContent = '読み込み中…';
@@ -143,6 +147,7 @@ export function setupMixer(table) {
     $('#audio-label').textContent = song.source ? '音源を差し替える（指令はそのまま）' : '音源を入れる（指令はそのまま）';
     $('#mix-reimport').hidden = !song.found.packets.length;
     merge.reset();
+    merged = null;
     const from = restore(edit);
     $('#mix-body').hidden = false;
     changed(false);
@@ -178,8 +183,8 @@ export function setupMixer(table) {
       const from = await open(async () => silence(stem(file.name), duration + 2));
       if (!from || !(await merge.open(file))) return;
       // Edits kept from last time are not overwritten without being asked.
-      const text = from === 'browser' ? 'このブラウザに残っていた編集内容を開きました。MIDI から入れ直すには「信号データを重ねる」の「重ねる」を押してください'
-        : `MIDI を読み込みました：${merge.merge()}。トラックや色は、下の「信号データを重ねる」で変えられます`;
+      const text = from === 'browser' ? 'このブラウザに残っていた編集内容を開きました。MIDI から入れ直すには、下の「この内容を入れる」を押してください'
+        : `MIDI を読み込みました：${merge.merge()}。光らせるトラックは下で選べます`;
       $('#mix-info').textContent = `${song.info}　${text}`;
     } else await open(() => readAudio(file.name, file));
   });
@@ -188,7 +193,7 @@ export function setupMixer(table) {
     if ((await isProject(file)) || isMidi(await file.slice(0, 32).arrayBuffer())) throw new Error('ここでは MP3 や WAV などの音源を選んでください');
     if (await open(() => readAudio(file.name, file), toProject(state())) === 'project') {
       const out = cues.filter((c) => c.t > song.duration).length;
-      say(line('いまの指令に音源を合わせました。位置がずれるときは「指令を全部ずらす」で合わせてください'),
+      say(line('いまの指令に音源を合わせました。位置がずれるときは「細かい設定」の「指令を全部ずらす」で合わせてください'),
         ...(out ? [line(`${out} 件の指令は、曲の長さを超えています（一覧の赤い行）`, 'warn')] : []));
     }
   });
@@ -203,7 +208,8 @@ export function setupMixer(table) {
 
   // ---- merging signal data -------------------------------------------------------------------
   const merge = setupMerge({
-    table, label, offCode: OFF_CODE,
+    table, offCode: OFF_CODE, beforeListen: () => { preparing = null; player.stop(); refresh(); },
+    untouched: () => merged !== null && merged === JSON.stringify(cues),
     async read(file) {
       if (await isProject(file)) {
         const { edit } = await unpackProject(file), s = fromProject(edit);
@@ -234,6 +240,7 @@ export function setupMixer(table) {
         bars: tempo && d.bars ? { ...d.bars, offset: Math.round(((d.bars.offset ?? 0) + shift) * 1000) / 1000, mode: s.bars.mode } : s.bars,
       });
       changed();
+      merged = JSON.stringify(cues);
       const out = moved.length - fits.length;
       return `${fresh.length} 件の指令を${replace ? '入れました（元の指令は置き換え）' : '追加しました'}`
         + (out ? `。曲の範囲外の ${out} 件は入れていません` : '')
@@ -450,16 +457,33 @@ export function setupMixer(table) {
   }));
 
   // ---- playback ------------------------------------------------------------------------------
-  const play = (rangeAt) => guarded($('#mix-play'), async () => {
+  /** Starts, or stops whatever is playing. A press while the mix is being prepared cancels that. */
+  async function play(rangeAt) {
+    if (!song) return;
     if (player.playing) { player.stop(); return; }
-    await player.unlock(song.rate);
-    const s = song;
-    await ensureRendered();
-    if (s !== song) return;
-    const buffer = new AudioBuffer({ numberOfChannels: s.channels, length: Math.round(s.duration * s.rate), sampleRate: s.rate });
-    for (let c = 0; c < s.channels; c++) buffer.copyToChannel(s.mixer.channel(c), c);
-    player.start(buffer, rangeAt);
-  })();
+    if (preparing) { preparing = null; refresh(); return; }
+    const me = {}, s = song;
+    preparing = me;
+    refresh();
+    merge.stopListening();
+    try {
+      await player.unlock(s.rate);
+      if (preparing !== me || s !== song) return;
+      await ensureRendered();
+      await paint(); // presses made while rendering blocked the page arrive here
+      if (preparing !== me || s !== song || !report) return;
+      const buffer = new AudioBuffer({ numberOfChannels: s.channels, length: Math.round(s.duration * s.rate), sampleRate: s.rate });
+      for (let c = 0; c < s.channels; c++) buffer.copyToChannel(s.mixer.channel(c), c);
+      preparing = null;
+      player.start(buffer, rangeAt);
+    } catch (err) {
+      report = null;
+      say(line(`再生できませんでした: ${err.message || err}`, 'warn'));
+    } finally {
+      if (preparing === me) preparing = null;
+      refresh();
+    }
+  }
   $('#mix-play').addEventListener('click', () => play());
   $('#mix-seek').addEventListener('input', (e) => player.seek(parseFloat(e.target.value)));
 
@@ -473,7 +497,7 @@ export function setupMixer(table) {
     if (!song || $('#mix-body').hidden) return;
     bars.draw();
     const t = player.now();
-    $('#mix-pos').textContent = `${clock(t)} / ${clock(song.duration)}`;
+    setText($('#mix-pos'), `${clock(t)} / ${clock(song.duration)}`);
     if (document.activeElement !== $('#mix-seek') || player.playing) $('#mix-seek').value = t;
     const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
     if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
