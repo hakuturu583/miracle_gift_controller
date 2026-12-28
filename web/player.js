@@ -51,17 +51,21 @@ export async function decodeAudio(bytes) {
 
 export const clock = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
 
-/** One seekable track. `onChange` runs on every frame while playing and after every change. */
+/** One seekable track. `start` may get `rangeAt(t)`, which returns the part to stay in when playing
+ *  from `t`: `{ from, to, loop }`, or null for the rest of the track. `onChange` runs on
+ *  every frame while playing and after every change. */
 export function createPlayer(onChange) {
   let ctx = null;
   let duration = 0;
   let pos = 0;
-  let playing = null; // { src, buffer, at, from }
+  let playing = null; // { src, buffer, at, from, rangeAt, range }
 
   function now() {
     if (!playing) return pos;
     const heard = ctx.currentTime - playing.at - (ctx.outputLatency || ctx.baseLatency || 0);
-    return Math.min(duration, playing.from + Math.max(0, heard));
+    const t = playing.from + Math.max(0, heard), r = playing.range;
+    if (!r || t < r.to) return Math.min(duration, t);
+    return r.loop ? r.from + ((t - r.from) % (r.to - r.from)) : r.to - 1e-3;
   }
   function halt() {
     if (!playing) return;
@@ -70,15 +74,20 @@ export function createPlayer(onChange) {
     try { playing.src.stop(); } catch (_) {}
     playing = null;
   }
-  function start(buffer) {
+  function start(buffer, rangeAt) {
     halt();
+    if (pos >= duration - 0.05 && !rangeAt) pos = 0;
+    const range = rangeAt?.(pos) ?? null;
     const src = new AudioBufferSourceNode(ctx, { buffer });
     src.connect(ctx.destination);
-    if (pos >= duration - 0.05) pos = 0;
-    const me = { src, buffer, at: ctx.currentTime + 0.05, from: pos };
+    // Whole samples only; in between, the browser would interpolate.
+    const from = Math.floor(pos * buffer.sampleRate + 1e-3) / buffer.sampleRate;
+    const me = { src, buffer, at: ctx.currentTime + 0.05, from, rangeAt, range };
     playing = me;
-    src.start(me.at, pos);
-    src.onended = () => { halt(); pos = 0; onChange(); };
+    if (range?.loop) { src.loop = true; src.loopStart = range.from; src.loopEnd = range.to; }
+    if (range && !range.loop) src.start(me.at, from, range.to - from);
+    else src.start(me.at, from);
+    src.onended = () => { halt(); pos = range?.from ?? 0; onChange(); };
     const tick = () => {
       if (playing !== me) return;
       onChange();
@@ -93,10 +102,10 @@ export function createPlayer(onChange) {
     stop() { if (playing) { halt(); onChange(); } },
     reset(d) { halt(); duration = d; pos = 0; },
     seek(t) {
-      const buffer = playing?.buffer;
+      const { buffer, rangeAt } = playing ?? {};
       halt();
       pos = Math.max(0, Math.min(duration, t));
-      if (buffer) start(buffer); else onChange();
+      if (buffer) start(buffer, rangeAt); else onChange();
     },
     /** Call from a click before anything slow. The context runs at the track's own rate: buffer
      *  sources at another rate are interpolated crudely in some browsers, which would damage

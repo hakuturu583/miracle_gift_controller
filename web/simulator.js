@@ -29,7 +29,7 @@ export function buildTimeline(packets, commands, model, packetSec) {
 }
 
 /** Index of the last item with `key(item) <= t`, or -1. Items are sorted by key. */
-function lastAt(items, t, key) {
+export function lastAt(items, t, key) {
   let lo = 0, hi = items.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;

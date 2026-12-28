@@ -68,10 +68,10 @@ footer a { color: inherit; }
 #mix-report .warn { color: var(--accent); }
 .mix-list { max-height: 22rem; overflow-y: auto; }
 .mix-list button { white-space: nowrap; }
-#sim-stage { position: relative; margin: .5rem 0; padding: 1rem; border-radius: 10px; background: #0d0a12; color: #f3eef7; text-align: center; }
-#sim-light { width: min(200px, 55%); overflow: visible; }
-#sim-heart { fill: var(--light, #2b2730); stroke: #fff4; stroke-width: 2; }
-#sim-light.on #sim-heart { filter: drop-shadow(0 0 10px var(--light)) drop-shadow(0 0 36px var(--light)); }
+.light-stage { position: relative; margin: .5rem 0; padding: 1rem; border-radius: 10px; background: #0d0a12; color: #f3eef7; text-align: center; }
+.light { width: min(200px, 55%); overflow: visible; }
+.heart { fill: var(--light, #2b2730); stroke: #fff4; stroke-width: 2; }
+.light.on .heart { filter: drop-shadow(0 0 10px var(--light)) drop-shadow(0 0 36px var(--light)); }
 #sim-now { min-height: 1.6em; font-size: .95rem; }
 #sim-tones { display: flex; justify-content: center; gap: 5px; margin-top: .5rem; }
 #sim-tones span { min-width: 1.9em; padding: .1rem .3rem; border-radius: 5px; background: #fff1; color: #fff8; font: .8rem ui-monospace, monospace; }
@@ -83,3 +83,15 @@ footer a { color: inherit; }
 #sim-log tr.bad { color: var(--muted); }
 #sim-log tr.cur td { background: #d6338422; }
 #sim-log .swatch { width: 40px; }
+#bars { margin: .75rem 0; padding-top: .25rem; border-top: 1px solid #8884; }
+#bars h3 { font-size: .95rem; margin: .5rem 0; }
+#bar-light { width: min(130px, 40%); }
+#bar-now { min-height: 1.6em; font-size: .95rem; }
+#bar-dots { display: flex; justify-content: center; flex-wrap: wrap; gap: 5px; margin: .3rem 0 .6rem; }
+#bar-dots span { min-width: 1.9em; padding: .1rem .3rem; border-radius: 5px; background: #fff1; color: #fff8; font: .8rem ui-monospace, monospace; }
+#bar-dots span.on { background: #fff; color: #0d0a12; }
+#bar-wave { display: block; width: 100%; height: 104px; border-radius: 6px; background: #000; cursor: pointer; }
+#bar-list { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 5px; max-height: 13rem; overflow-y: auto; padding: 3px; margin-top: .5rem; }
+#bar-list button { padding: 3px; font: .75rem ui-monospace, monospace; touch-action: manipulation; }
+#bar-list button.cur { outline: 2px solid var(--accent); }
+#bar-list i { display: block; height: 14px; border-radius: 4px; margin-bottom: 2px; background-color: #0d0a12; }
