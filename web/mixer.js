@@ -160,12 +160,14 @@ export function setupMixer(table) {
     return from;
   }
 
-  const picked = (id, f) => $(id).addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    e.target.value = ''; // the same file can be chosen again
-    if (!file) return;
-    try { await f(file); } catch (err) { $('#load-msg').textContent = `読み込めませんでした: ${err.message || err}`; }
-  });
+  const picked = (id, f) => {
+    $(id).addEventListener('click', (e) => { e.target.value = ''; }); // the same file can be chosen again
+    $(id).addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try { await f(file); } catch (err) { $('#load-msg').textContent = `読み込めませんでした: ${err.message || err}`; }
+    });
+  };
 
   picked('#mix-file', async (file) => {
     if (await isProject(file)) {
@@ -173,10 +175,12 @@ export function setupMixer(table) {
       await open(async () => (p.audio ? readAudio(p.name, p.audio) : silence(p.name, p.edit.duration ?? DEFAULT_SILENCE)), p.edit);
     } else if (isMidi(await file.slice(0, 32).arrayBuffer())) {
       const { duration } = parseMidi(await file.arrayBuffer());
-      if (await open(async () => silence(stem(file.name), duration + 2))) {
-        await merge.open(file);
-        $('#merge').scrollIntoView({ block: 'nearest' });
-      }
+      const from = await open(async () => silence(stem(file.name), duration + 2));
+      if (!from || !(await merge.open(file))) return;
+      // Edits kept from last time are not overwritten without being asked.
+      const text = from === 'browser' ? 'このブラウザに残っていた編集内容を開きました。MIDI から入れ直すには「信号データを重ねる」の「重ねる」を押してください'
+        : `MIDI を読み込みました：${merge.merge()}。トラックや色は、下の「信号データを重ねる」で変えられます`;
+      $('#mix-info').textContent = `${song.info}　${text}`;
     } else await open(() => readAudio(file.name, file));
   });
 

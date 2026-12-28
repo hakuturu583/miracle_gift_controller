@@ -1,6 +1,6 @@
 // node tools/midi_test.mjs — MIDI reader and bar splitting. Also provides a sample for editor_smoke.
 import assert from 'node:assert/strict';
-import { parseMidi, timeAt } from '../web/midi.js';
+import { isMidi, parseMidi, timeAt } from '../web/midi.js';
 import { splitBars } from '../web/bars.js';
 import { barsFromTempoMap } from '../web/merge.js';
 
@@ -39,5 +39,11 @@ assert.deepEqual(splitBars({ bpm: 120, beats: 4, offset: -3 }, 5, 48000).map((b)
 // Timed in seconds (25 fps, 40 per frame): notes, but no bars.
 const smpte = parseMidi(toBuffer(file(0xe728, track([...vlq(1500), 0x90, 7, 1]))));
 assert.deepEqual([smpte.tempoMap, smpte.tracks[0].notes[0].t], [null, 1.5]);
-assert.throws(() => parseMidi(toBuffer(sampleMidi().subarray(0, 60))), /MIDI/);
+// Damaged: the readable part is kept. Running status across a meta event, and the RIFF wrapper.
+const cut = parseMidi(toBuffer(sampleMidi().subarray(0, -20)));
+assert.deepEqual([cut.damaged, m.damaged, cut.tracks[0].notes.length], [true, false, 1]);
+const loose = file(480, track([0, 0x90, 60, 1], [0, 0xff, 1, 1, 65], [...vlq(480), 61, 1]));
+const riff = Buffer.concat([Buffer.from('RIFF\0\0\0\0RMIDdata\0\0\0\0', 'latin1'), loose]);
+for (const f of [loose, riff]) assert.deepEqual(parseMidi(toBuffer(f)).tracks[0].notes, [{ t: 0, note: 60 }, { t: 0.5, note: 61 }]);
+assert.ok(isMidi(toBuffer(riff)) && !isMidi(toBuffer(Buffer.from('RIFF\0\0\0\0WAVEfmt '))));
 console.log('midi ok');

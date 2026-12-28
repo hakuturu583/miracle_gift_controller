@@ -129,7 +129,11 @@ const fourth = await open();
 await load(fourth, midiPath);
 await fourth.waitForSelector('#merge-form:not([hidden])');
 assert.match(await fourth.textContent('#mix-info'), /音源なし/);
-assert.equal(await fourth.locator('#merge-notes select').count(), 0); // two tracks: ask which one
+// Used at once: no track is named for the light, so the first one (a single note at 0 s) is taken.
+await fourth.waitForFunction(() => /MIDI を読み込みました：1 件/.test(document.querySelector('#mix-info').textContent));
+assert.equal((await cues(fourth)).length, 1);
+assert.equal(await fourth.$eval('#mix-file', (e) => e.files.length), 1);
+await fourth.locator('#merge-tracks input').nth(0).uncheck();
 await fourth.locator('#merge-tracks input').nth(1).check();
 assert.equal(await fourth.locator('#merge-notes select').count(), 3);
 if (process.argv[2]) await fourth.locator('#merge').screenshot({ path: process.argv[2].replace('.png', '-merge.png') });
