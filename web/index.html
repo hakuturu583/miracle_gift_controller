@@ -72,6 +72,7 @@
       <details><summary>コードを直接指定して追加</summary>
         <form id="mix-code-form"><input id="mix-code" inputmode="numeric" maxlength="7" placeholder="例: 3234321" autocomplete="off" aria-label="7桁コード"><button type="submit">この位置に追加</button></form>
       </details>
+      <p class="note">置いた指令の色は、下の一覧の色見本を押すと変えられます。光る時刻は変わりません。</p>
       <div class="mix-list"><table class="list-table"><tbody id="mix-cues"></tbody></table></div>
       <div class="ctl">
         <button type="button" id="mix-clear">指令をすべて消す</button>
@@ -120,6 +121,13 @@
       </div>
     </div>
   </section>
+  <dialog id="recolor" aria-labelledby="recolor-title">
+    <h2 id="recolor-title"></h2>
+    <div class="grid small" id="recolor-palette"></div>
+    <form id="recolor-form"><input id="recolor-code" inputmode="numeric" maxlength="7" autocomplete="off" aria-label="7桁コード"><button type="submit">このコードに変える</button></form>
+    <div id="recolor-msg" class="warn" aria-live="polite"></div>
+    <button type="button" id="recolor-cancel">やめる</button>
+  </dialog>
 </main>
 
 <footer>

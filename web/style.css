@@ -50,6 +50,13 @@ footer a { color: inherit; }
 #mix-cues tr.bad td { color: var(--accent); }
 #mix-cues input[type=number] { width: 9ch; }
 #mix-cues .swatch { width: 40px; }
+#mix-cues .recolor { display: block; padding: 5px; }
+#recolor { width: min(640px, calc(100% - 1.5rem)); max-height: 90dvh; overflow-y: auto; border: 0; border-radius: 12px; padding: .75rem 1rem 1rem; background: var(--panel); color: var(--fg); }
+#recolor::backdrop { background: #0008; }
+#recolor h2 { margin-top: 0; }
+#recolor form { margin: .75rem 0; }
+#recolor-msg { color: var(--accent); font-size: .85rem; }
+#recolor-palette [aria-current] { outline: 2px solid var(--accent); }
 #mix .settings { margin: .75rem 0; }
 #mix summary { cursor: pointer; padding: .4rem 0; font-size: .85rem; }
 #mix-report { font-size: .85rem; line-height: 1.6; }

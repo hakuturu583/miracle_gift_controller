@@ -77,6 +77,30 @@ for (const [i, k] of [[1, 3], [3, 6], [5, 12]]) {
   await page.locator('#bar-list button').nth(i).click();
   await page.locator('#mix-palette button').nth(k).click();
 }
+// Changing a colour keeps the time and the number of commands; cancelling and bad codes change nothing.
+const placed = await cues(page);
+const swatchOf = (i) => page.locator('#mix-cues .recolor').nth(i);
+await swatchOf(1).click();
+if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace('.png', '-recolor.png') });
+await page.click('#recolor-cancel');
+assert.deepEqual(await cues(page), placed);
+await swatchOf(1).click();
+const wanted = page.locator('#recolor-palette button').nth(9), wantedCode = await wanted.getAttribute('data-code');
+await wanted.click();
+assert.equal(await page.isVisible('#recolor'), false);
+let now = await cues(page);
+assert.ok(now[1][1].endsWith(wantedCode) && now[1][1] !== placed[1][1], now[1][1]);
+assert.deepEqual([now[0], now[1][0], now[2]], [placed[0], placed[1][0], placed[2]]);
+await swatchOf(2).click();
+await page.fill('#recolor-code', '9');
+await page.click('#recolor-form button');
+assert.notEqual(await page.textContent('#recolor-msg'), '');
+await page.fill('#recolor-code', '3234321');
+await page.click('#recolor-form button');
+now = await cues(page);
+assert.ok(now[2][1].endsWith('3234321'));
+assert.equal(now[2][0], placed[2][0]);
+console.log('recolor ok');
 const edited = await cues(page);
 assert.deepEqual(edited.map((c) => c[0]), ['2.00', '6.00', '10.00']); // the default gave way
 
