@@ -35,6 +35,7 @@ const open = async () => {
   page.on('dialog', (d) => d.accept());
   await page.goto('http://127.0.0.1:8765/index.html');
   await page.waitForSelector('#mix-palette button', { state: 'attached' });
+  await page.evaluate(() => { document.querySelector('#fine').open = true; });
   return page;
 };
 const load = async (page, path) => { await page.setInputFiles('#mix-file', path); 
@@ -54,6 +55,22 @@ const page = await open();
 await load(page, songPath);
 assert.equal(await page.isVisible('#bar-body'), false);
 assert.deepEqual(await cues(page), [['0.95', 'off 3212341']]); // off by default
+assert.equal(await page.isVisible('#bar-light'), true); // the light needs no BPM
+// Pressing again while the mix is being prepared cancels, however quick the presses are.
+const presses = (n) => page.evaluate((k) => { for (let i = 0; i < k; i++) document.querySelector('#mix-play').click(); }, n);
+await presses(2);
+await page.waitForTimeout(700);
+assert.equal(await page.textContent('#mix-play'), '▶ 再生');
+await presses(3);
+await page.waitForFunction(() => document.querySelector('#mix-play').textContent === '■ 停止');
+// The label is not rewritten while playing (Safari would drop clicks), and every press stops.
+assert.equal(await page.evaluate(() => new Promise((r) => {
+  let n = 0; const o = new MutationObserver((m) => { n += m.length; });
+  for (const id of ['#mix-play', '#bar-play']) o.observe(document.querySelector(id), { childList: true, characterData: true, subtree: true });
+  setTimeout(() => r(n), 400);
+})), 0);
+await page.click('#mix-play');
+assert.equal(await page.textContent('#mix-play'), '▶ 再生');
 await page.fill('#bar-bpm', '120');
 assert.equal(await page.locator('#bar-list button').count(), 8);
 for (const [i, k] of [[1, 3], [3, 6], [5, 12]]) {
@@ -129,10 +146,23 @@ const fourth = await open();
 await load(fourth, midiPath);
 await fourth.waitForSelector('#merge-form:not([hidden])');
 assert.match(await fourth.textContent('#mix-info'), /音源なし/);
-// Used at once: no track is named for the light, so the first one (a single note at 0 s) is taken.
+// Used at once: no track is named for the light, so the one called "melody" (a single note at 0 s) is taken.
 await fourth.waitForFunction(() => /MIDI を読み込みました：1 件/.test(document.querySelector('#mix-info').textContent));
 assert.equal((await cues(fourth)).length, 1);
 assert.equal(await fourth.$eval('#mix-file', (e) => e.files.length), 1);
+const listen = fourth.locator('#merge-tracks button').nth(1);
+await listen.click();
+assert.match(await listen.textContent(), /停止/);
+await fourth.locator('#merge-tracks button').nth(0).click(); // the other track takes over, then ends by itself
+assert.match(await listen.textContent(), /試聴/);
+await fourth.waitForFunction(() => !document.querySelector('#merge-tracks button.on'));
+await listen.click();
+await fourth.click('#mix-play'); // never both at once
+await fourth.waitForFunction(() => /停止/.test(document.querySelector('#mix-play').textContent));
+assert.match(await listen.textContent(), /試聴/);
+await listen.click();
+assert.match(await fourth.textContent('#mix-play'), /再生/);
+await listen.click();
 await fourth.locator('#merge-tracks input').nth(0).uncheck();
 await fourth.locator('#merge-tracks input').nth(1).check();
 assert.equal(await fourth.locator('#merge-notes select').count(), 3);
@@ -141,6 +171,10 @@ await fourth.click('#merge-apply');
 // #98 at 2 s, #1 at 4 s, and after the tempo change #96 at 7 s.
 assert.deepEqual((await cues(fourth)).map((c) => c[0]), ['2.00', '4.00', '7.00']);
 assert.match(await fourth.textContent('#bar-map-text'), /60〜120/);
+// Choosing another track applies at once, as long as nothing was edited by hand.
+await fourth.locator('#merge-tracks input').nth(0).check();
+assert.deepEqual((await cues(fourth)).map((c) => c[0]), ['0.00', '2.00', '4.00', '7.00']);
+await fourth.locator('#merge-tracks input').nth(0).uncheck();
 const madeFromMidi = await cues(fourth);
 const signals = await save(fourth, '#mix-signals');
 await fourth.setInputFiles('#audio-file', songPath);

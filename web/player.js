@@ -49,6 +49,12 @@ export async function decodeAudio(bytes) {
   }
 }
 
+/** Sets text only when it differs. Safari drops a click when the text under the finger is replaced
+ *  between press and release, so buttons must not be rewritten on every frame. */
+export function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
 export const clock = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
 
 /** One seekable track. `start` may get `rangeAt(t)`, which returns the part to stay in when playing
