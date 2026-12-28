@@ -31,6 +31,11 @@ jobs:
         run: rm -f web/pkg/.gitignore
       - name: Test
         run: node tools/wasm_smoke.mjs && node tools/midi_test.mjs
+      - name: Version the asset URLs, so that a browser never mixes cached files of two releases
+        run: |
+          sed -i -E "s#(from '\./[^']+\.js)'#\1?v=$GITHUB_SHA'#" web/*.js
+          sed -i -E "s#(app\.js|style\.css)\"#\1?v=$GITHUB_SHA\"#" web/index.html
+          sed -i -E "s#(miragift_wasm_bg\.wasm)'#\1?v=$GITHUB_SHA'#" web/pkg/miragift_wasm.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

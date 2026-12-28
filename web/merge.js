@@ -2,6 +2,8 @@
 // file, or audio that carries signals) and merges it into the commands being edited.
 import { isMidi, noteName, parseMidi } from './midi.js';
 
+const MIN_PERIOD = 1.08; // MIN_PERIOD_SEC in mix.rs: the light needs this long per command (s)
+
 const $ = (s) => document.querySelector(s);
 
 /** `bars` settings for a MIDI tempo map: plain numbers when nothing changes, else the map itself. */
@@ -24,10 +26,16 @@ export function setupMerge({ table, label, offCode, read, apply }) {
   let codes = new Map(); // MIDI note -> command, '' = ignore
 
   const checked = () => [...$('#merge-tracks').querySelectorAll('input:checked')].map((i) => data.midi.tracks[i.value]);
-  const midiCues = () => checked()
-    .flatMap((t) => t.notes)
-    .filter((n) => codes.get(n.note))
-    .map((n) => ({ t: Math.round(n.t * 1000) / 1000, code: codes.get(n.note) }));
+  /** Commands for the chosen notes. Notes too close to the one before cannot be sent: left out. */
+  function midiCues() {
+    const notes = checked().flatMap((t) => t.notes).filter((n) => codes.get(n.note)).sort((a, b) => a.t - b.t);
+    const cues = [];
+    for (const n of notes) {
+      const t = Math.round(n.t * 1000) / 1000;
+      if (!cues.length || t - cues.at(-1).t >= MIN_PERIOD - 1e-9) cues.push({ t, code: codes.get(n.note) });
+    }
+    return { cues, skipped: notes.length - cues.length };
+  }
 
   function options() {
     const used = new Set();
@@ -57,10 +65,15 @@ export function setupMerge({ table, label, offCode, read, apply }) {
     summary();
   }
 
+  const skippedText = (n) => (n ? `（ほかの ${n} 音は、前の指令から 1.08 秒たっていないため省きます）` : '');
+
   function summary() {
-    const n = data.midi ? midiCues().length : data.cues.length;
+    const { cues, skipped } = data.midi ? midiCues() : { cues: data.cues, skipped: 0 }, n = cues.length;
     $('#merge-apply').disabled = !n && !data.bars;
-    $('#merge-info').textContent = `${data.name}　指令 ${n} 件${data.midi && !checked().length ? '。指令にするトラックを選んでください' : ''}`;
+    $('#merge-info').textContent = `${data.name}　指令 ${n} 件${skippedText(skipped)}`
+      + (!data.midi ? '' : !data.midi.tracks.length ? '。この MIDI には音符が入っていません' : !checked().length ? '。指令にするトラックを選んでください' : '')
+      + (data.midi?.damaged ? '。ファイルの一部が壊れているため、読めたところまで使います' : '')
+      + (n ? '。まだ入れていません。「重ねる」を押すと入ります' : '');
   }
 
   function show(d) {
@@ -73,10 +86,11 @@ export function setupMerge({ table, label, offCode, read, apply }) {
     $('#merge-form').hidden = false;
     if (!d.midi) { summary(); return; }
     const tracks = d.midi.tracks;
+    // Tracks named for the light, else the first one.
     const named = tracks.map((t) => /miragift|light|signal|ライト|信号|ミラギフ/i.test(t.name));
     $('#merge-tracks').replaceChildren(...tracks.map((t, i) => {
       const l = document.createElement('label'), c = document.createElement('input');
-      c.type = 'checkbox'; c.value = i; c.checked = tracks.length === 1 || named[i];
+      c.type = 'checkbox'; c.value = i; c.checked = named.includes(true) ? named[i] : i === 0;
       c.addEventListener('change', renderNotes);
       l.append(c, ` ${t.name}（ch ${t.channel}、${t.notes.length} 音）`);
       return l;
@@ -84,7 +98,18 @@ export function setupMerge({ table, label, offCode, read, apply }) {
     renderNotes();
   }
 
-  /** Reads the file and shows the options. */
+  function merge() {
+    const { cues, skipped } = data.midi ? midiCues() : { cues: data.cues, skipped: 0 };
+    const text = apply({ ...data, cues }, {
+      shift: parseFloat($('#merge-shift').value) || 0,
+      replace: $('#merge-how').value === 'replace',
+      tempo: $('#merge-tempo').checked,
+    }) + skippedText(skipped);
+    $('#merge-info').textContent = text;
+    return text;
+  }
+
+  /** Reads the file and shows the options. Returns whether that worked. */
   async function open(file) {
     const my = ++token;
     $('#merge-form').hidden = true;
@@ -93,24 +118,23 @@ export function setupMerge({ table, label, offCode, read, apply }) {
       const bytes = await file.arrayBuffer();
       const midi = isMidi(bytes) ? parseMidi(bytes) : null;
       const d = midi ? { midi, bars: barsFromTempoMap(midi.tempoMap) } : await read(file);
-      if (my === token) show({ name: file.name, ...d });
+      if (my !== token) return false;
+      show({ name: file.name, ...d });
+      return true;
     } catch (err) {
       if (my === token) $('#merge-info').textContent = `読み込めませんでした: ${err.message || err}`;
+      return false;
     }
   }
 
   $('#merge-file').addEventListener('change', (e) => { if (e.target.files[0]) open(e.target.files[0]); });
-  $('#merge-apply').addEventListener('click', () => {
-    const cues = data.midi ? midiCues() : data.cues;
-    $('#merge-info').textContent = apply({ ...data, cues }, {
-      shift: parseFloat($('#merge-shift').value) || 0,
-      replace: $('#merge-how').value === 'replace',
-      tempo: $('#merge-tempo').checked,
-    });
-  });
+  $('#merge-apply').addEventListener('click', merge);
+
+  $('#merge-file').addEventListener('click', (e) => { e.target.value = ''; }); // the same file can be chosen again
 
   return {
     open,
+    merge,
     reset() { token++; data = null; $('#merge-file').value = ''; $('#merge-form').hidden = true; $('#merge-info').textContent = ''; },
   };
 }

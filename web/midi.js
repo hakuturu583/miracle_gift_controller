@@ -11,18 +11,26 @@ export function timeAt(tempos, q) {
   return t;
 }
 
-export const isMidi = (bytes) => bytes.byteLength > 14 && new DataView(bytes).getUint32(0) === 0x4d546864; // 'MThd'
+/** Where the MIDI data starts: 0, or 20 inside a RIFF wrapper (.rmi); -1 when it is something else. */
+function midiStart(buffer) {
+  const v = new DataView(buffer), at = (o) => (o + 4 <= buffer.byteLength ? v.getUint32(o) : 0);
+  if (at(0) === 0x4d546864) return 0; // 'MThd'
+  return at(0) === 0x52494646 && at(8) === 0x524d4944 && at(20) === 0x4d546864 ? 20 : -1; // 'RIFF', 'RMID'
+}
+export const isMidi = (buffer) => midiStart(buffer) >= 0;
 
 function text(bytes) {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch (_) { return new TextDecoder('shift_jis').decode(bytes); }
 }
 
 /**
- * Returns `{ tempoMap, duration, tracks }`. `tempoMap` is `{ tempos: [{ q, bpm }], meters: [{ q, num, den }] }`
+ * Returns `{ tempoMap, duration, tracks, damaged }`. A damaged file is read as far as possible. `tempoMap` is `{ tempos: [{ q, bpm }], meters: [{ q, num, den }] }`
  * (bpm counts quarter notes), or null for files timed in seconds. Each track is one channel of one
  * MIDI track with at least one note: `{ name, channel, notes: [{ t, note }] }`, sorted by time.
  */
-export function parseMidi(buffer) {
+export function parseMidi(file) {
+  const buffer = file.slice(Math.max(0, midiStart(file)));
+  if (buffer.byteLength < 14) throw new Error('MIDI ファイルが途中で切れています');
   const v = new DataView(buffer), bytes = new Uint8Array(buffer);
   const format = v.getUint16(8), division = v.getUint16(12);
   if (format > 1) throw new Error('この種類の MIDI（フォーマット 2）には対応していません');
@@ -31,25 +39,26 @@ export function parseMidi(buffer) {
   if (!division || (smpte && !perSecond)) throw new Error('MIDI ファイルが壊れています');
 
   const tempos = [], meters = [], tracks = [];
-  let last = 0;
+  let last = 0, damaged = false;
   for (let o = 8 + v.getUint32(4), index = 0; o + 8 <= bytes.length;) {
-    const start = o + 8, end = start + v.getUint32(o + 4);
+    const start = o + 8, next = start + v.getUint32(o + 4), end = Math.min(next, bytes.length);
     const isTrack = v.getUint32(o) === 0x4d54726b; // 'MTrk'
-    o = end;
+    o = next;
     if (!isTrack) continue;
-    if (end > bytes.length) throw new Error('MIDI ファイルが途中で切れています');
+    if (next > end) damaged = true;
     index++;
-    let p = start, tick = 0, status = 0, name = '';
+    let p = start, tick = 0, running = 0, name = '';
     const channels = new Map();
-    const byte = () => { if (p >= end) throw new Error('MIDI ファイルが途中で切れています'); return bytes[p++]; };
+    const byte = () => { if (p >= end) throw new RangeError(); return bytes[p++]; };
     const varLen = () => { let n = 0, b; do { b = byte(); n = n * 128 + (b & 127); } while (b & 128); return n; };
-    while (p < end) {
+    const event = () => { // returns false at the end of the track
       tick += varLen();
-      if (bytes[p] & 128) status = byte();
+      // Meta and SysEx events should end running status, but many files carry on after them.
+      const status = bytes[p] & 128 ? byte() : running;
       if (status === 0xff) {
         const type = byte(), len = varLen(), d = bytes.subarray(p, p + len);
         p += len;
-        if (type === 0x2f) break;
+        if (type === 0x2f) return false;
         if (type === 0x03 && !name) name = text(d);
         if (type === 0x51 && len === 3) tempos.push({ tick, bpm: 6e7 / Math.max(1, (d[0] << 16) | (d[1] << 8) | d[2]) });
         if (type === 0x58 && len >= 2 && d[0]) meters.push({ tick, num: d[0], den: 2 ** d[1] });
@@ -57,6 +66,7 @@ export function parseMidi(buffer) {
         const len = varLen(); // moves p
         p += len;
       } else if (status >= 0x80 && status < 0xf0) {
+        running = status;
         const a = byte(), kind = status >> 4;
         const b = kind === 0xc || kind === 0xd ? 0 : byte();
         if (kind === 9 && b > 0) {
@@ -64,7 +74,12 @@ export function parseMidi(buffer) {
           if (!channels.has(ch)) channels.set(ch, []);
           channels.get(ch).push({ tick, note: a & 127 });
         }
-      } else throw new Error('MIDI ファイルが壊れています');
+      } else throw new RangeError();
+      return true;
+    };
+    try { while (p < end && event()); } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      damaged = true;
     }
     last = Math.max(last, tick);
     for (const [ch, notes] of channels) tracks.push({ name: name || `トラック ${index}`, channel: ch + 1, notes });
@@ -83,7 +98,7 @@ export function parseMidi(buffer) {
   const tempoMap = smpte ? null : { tempos: clean(tempos, { bpm: 120 }), meters: clean(meters, { num: 4, den: 4 }) };
   const seconds = (tick) => (smpte ? tick / perSecond : timeAt(tempoMap.tempos, tick / division));
   for (const t of tracks) t.notes = t.notes.map((n) => ({ t: seconds(n.tick), note: n.note }));
-  return { tempoMap, duration: seconds(last), tracks };
+  return { tempoMap, duration: seconds(last), tracks, damaged };
 }
 
 const NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
