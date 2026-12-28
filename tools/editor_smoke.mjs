@@ -1,5 +1,6 @@
 // node tools/editor_smoke.mjs [screenshot.png] — drives the editor in headless Chromium: bar
-// preview, project save/open, and editing a WAV that already carries signals.
+// preview, project save/open, editing a WAV that already carries signals, and merging MIDI and
+// separately made signals with audio.
 // Needs Playwright, a UTF-8 locale (e.g. LC_ALL=C.UTF-8, for the Japanese file name) and
 // `python3 -m http.server 8765 -d web` running.
 import { createRequire } from 'node:module';
@@ -7,6 +8,7 @@ import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { sampleMidi } from './midi_test.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 // 16 s stereo 44.1 kHz test song at 120 BPM: a click on every beat over a chord.
@@ -42,7 +44,7 @@ const cues = (page) => page.$$eval('#mix-cues tr', (rows) => rows.map((r) => [r.
 const value = (page, id) => page.$eval(id, (e) => e.value);
 const save = async (page, id) => {
   const [d] = await Promise.all([page.waitForEvent('download'), page.click(id)]);
-  const path = join(dir, d.suggestedFilename());
+  const path = join(mkdtempSync(join(dir, 'saved-')), d.suggestedFilename());
   await d.saveAs(path);
   return path;
 };
@@ -51,6 +53,7 @@ const bar = async (page) => parseInt(await page.textContent('#bar-now'), 10);
 const page = await open();
 await load(page, songPath);
 assert.equal(await page.isVisible('#bar-body'), false);
+assert.deepEqual(await cues(page), [['0.95', 'off 3212341']]); // off by default
 await page.fill('#bar-bpm', '120');
 assert.equal(await page.locator('#bar-list button').count(), 8);
 for (const [i, k] of [[1, 3], [3, 6], [5, 12]]) {
@@ -58,7 +61,7 @@ for (const [i, k] of [[1, 3], [3, 6], [5, 12]]) {
   await page.locator('#mix-palette button').nth(k).click();
 }
 const edited = await cues(page);
-assert.deepEqual(edited.map((c) => c[0]), ['2.00', '6.00', '10.00']);
+assert.deepEqual(edited.map((c) => c[0]), ['2.00', '6.00', '10.00']); // the default gave way
 
 // Loop: still in the same bar after more than its 2 s.
 await page.locator('#bar-list button').nth(3).click();
@@ -115,7 +118,63 @@ assert.equal((await cues(third)).length, 3);
 const broken = Buffer.from(readFileSync(project)); broken[broken.length >> 1] ^= 1;
 writeFileSync(join(dir, 'broken.miragift'), broken);
 await third.setInputFiles('#mix-file', join(dir, 'broken.miragift'));
-await third.waitForFunction(() => /壊れて/.test(document.querySelector('#mix-info').textContent));
+await third.waitForFunction(() => /壊れて/.test(document.querySelector('#load-msg').textContent));
+assert.equal(await third.isVisible('#mix-body'), true); // the open song survives
+console.log('damaged file ok');
+
+// Signals made without audio, from MIDI; the audio is added afterwards.
+const midiPath = join(dir, 'signals.mid');
+writeFileSync(midiPath, sampleMidi());
+const fourth = await open();
+await load(fourth, midiPath);
+await fourth.waitForSelector('#merge-form:not([hidden])');
+assert.match(await fourth.textContent('#mix-info'), /音源なし/);
+assert.equal(await fourth.locator('#merge-notes select').count(), 0); // two tracks: ask which one
+await fourth.locator('#merge-tracks input').nth(1).check();
+assert.equal(await fourth.locator('#merge-notes select').count(), 3);
+if (process.argv[2]) await fourth.locator('#merge').screenshot({ path: process.argv[2].replace('.png', '-merge.png') });
+await fourth.click('#merge-apply');
+// #98 at 2 s, #1 at 4 s, and after the tempo change #96 at 7 s.
+assert.deepEqual((await cues(fourth)).map((c) => c[0]), ['2.00', '4.00', '7.00']);
+assert.match(await fourth.textContent('#bar-map-text'), /60〜120/);
+const madeFromMidi = await cues(fourth);
+const signals = await save(fourth, '#mix-signals');
+await fourth.setInputFiles('#audio-file', songPath);
+await fourth.waitForFunction(() => /ステレオ/.test(document.querySelector('#mix-info').textContent));
+assert.deepEqual(await cues(fourth), madeFromMidi);
+await save(fourth, '#mix-save');
+assert.match(await fourth.textContent('#mix-report'), /信号 5 個.*5 個を正しく確認/);
+await fourth.fill('#move-by', '0.5');
+await fourth.click('#move-form button');
+assert.equal((await cues(fourth))[0][0], '2.50');
+assert.equal(await value(fourth, '#bar-offset'), '0.5');
+console.log('MIDI -> signals -> audio ok');
+
+// The other way round: audio first, then the signals file, shifted and added to what is there.
+const fifth = await open();
+await load(fifth, songPath);
+await fifth.setInputFiles('#merge-file', signals);
+await fifth.waitForSelector('#merge-form:not([hidden])');
+await fifth.selectOption('#merge-how', 'add');
+await fifth.fill('#merge-shift', '1');
+await fifth.click('#merge-apply');
+assert.deepEqual((await cues(fifth)).map((c) => c[0]), ['0.95', '3.00', '5.00', '8.00']);
+await fifth.selectOption('#merge-how', 'replace');
+await fifth.fill('#merge-shift', '0');
+await fifth.click('#merge-apply');
+assert.deepEqual(await cues(fifth), madeFromMidi);
+// A signals-only file opens on its own, and a signal WAV can be merged as well.
+await fifth.setInputFiles('#mix-file', signals);
+await fifth.waitForFunction(() => /音源なし/.test(document.querySelector('#mix-info').textContent));
+assert.deepEqual(await cues(fifth), madeFromMidi);
+await fifth.setInputFiles('#merge-file', mixed);
+await fifth.waitForSelector('#merge-form:not([hidden])');
+await fifth.click('#merge-apply');
+assert.deepEqual(await cues(fifth), edited);
+await fifth.setInputFiles('#merge-file', songPath);
+await fifth.waitForFunction(() => /信号が入っていません/.test(document.querySelector('#merge-info').textContent));
+console.log('merge ok');
+
 assert.deepEqual(errors, []);
 console.log('all ok');
 await browser.close();

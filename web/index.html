@@ -9,25 +9,22 @@
 <body>
 <header>
   <h1>ミラギフ棒コントローラー</h1>
-  <p class="sub">Rust + WebAssembly でサンプル単位に事前合成した信号を再生します</p>
+  <p class="sub">音源に、ペンライトを光らせる信号を入れます</p>
 </header>
 
 <main>
-  <section class="panel" id="status-panel">
-    <div id="status">ボタンを押すと再生します（初回はオーディオを有効化します）</div>
-    <div id="now" aria-live="polite"></div>
-  </section>
-
   <section class="panel" id="mix">
-    <h2>音源に光らせる信号を埋め込む</h2>
-    <p class="note">MP3 などの音源に制御信号（同期音＋7音）を重ね、WAV で保存します。信号がすでに入っている WAV を選ぶと、その信号を読み取って編集できます。保存したプロジェクト（.miragift）もここで開きます。音源はこの端末の中だけで処理し、どこにも送信しません。</p>
+    <h2>ファイルを開く</h2>
+    <p class="note">MP3 などの音源、信号入りの WAV、MIDI、保存したプロジェクト（.miragift）を選べます。ファイルはこの端末の中だけで処理し、どこにも送信しません。</p>
     <!-- No "accept": iOS greys out .miragift files when one is given. -->
-    <input type="file" id="mix-file" aria-label="音源またはプロジェクトファイル">
+    <input type="file" id="mix-file" aria-label="開くファイル">
+    <form id="new-form"><span class="note">または</span> <label>長さ（秒） <input type="number" id="new-length" min="5" max="1800" step="1" value="180"></label> <button type="submit">音源なしで信号だけ作る</button></form>
+    <div id="load-msg" class="warn" aria-live="polite"></div>
     <div id="mix-info" class="note" aria-live="polite"></div>
     <div id="mix-body" hidden>
       <canvas id="mix-wave" aria-label="波形。押した位置へ移動します"></canvas>
       <input type="range" id="mix-seek" min="0" step="0.01" value="0" aria-label="再生位置">
-      <div class="scan-ctl">
+      <div class="ctl">
         <button type="button" id="mix-play">▶ 信号入りで試聴</button>
         <span id="mix-pos"></span>
         <button type="button" id="mix-out" aria-label="縮小">−</button>
@@ -38,14 +35,37 @@
       <details><summary>コードを直接指定して追加</summary>
         <form id="mix-code-form"><input id="mix-code" inputmode="numeric" maxlength="7" placeholder="例: 3234321" autocomplete="off" aria-label="7桁コード"><button type="submit">この位置に追加</button></form>
       </details>
+      <div id="merge">
+        <h3>信号データを重ねる</h3>
+        <p class="note">別に作った信号を、いまの曲に合わせます。MIDI、「信号データだけ保存」やプロジェクトのファイル（.miragift）、信号入りの WAV を選べます。</p>
+        <input type="file" id="merge-file" aria-label="重ねる信号データ">
+        <div id="merge-info" class="note" aria-live="polite"></div>
+        <div id="merge-form" hidden>
+          <div id="merge-midi">
+            <h4>指令にするトラック</h4>
+            <div id="merge-tracks"></div>
+            <h4>音符ごとの光り方</h4>
+            <p class="note">音符の鳴り始めで光り方が変わります。初期設定は「音符番号＝コードの # 番号」で、効果が分からない番号は off です。</p>
+            <div id="merge-notes"></div>
+          </div>
+          <div class="settings">
+            <label>いまの指令 <select id="merge-how"><option value="replace">消して置き換える</option><option value="add">残して追加する</option></select></label>
+            <label>ずらす秒数 <input type="number" id="merge-shift" step="0.01" value="0"></label>
+            <label><input type="checkbox" id="merge-tempo"> テンポと拍子も取り込む</label>
+          </div>
+          <button type="button" id="merge-apply">重ねる</button>
+        </div>
+        <p class="note"><label for="audio-file" id="audio-label">音源を差し替える（指令はそのまま）</label> <input type="file" id="audio-file"></p>
+      </div>
       <div id="bars">
         <h3>小節ごとにプレビュー</h3>
         <div class="settings">
           <label>BPM <input type="number" id="bar-bpm" min="20" max="400" step="any" inputmode="decimal" placeholder="例: 128"></label>
           <label>1小節の拍数 <input type="number" id="bar-beats" min="1" max="16" step="1" value="4"></label>
-          <label>1小節目の頭 (秒) <input type="number" id="bar-offset" min="0" step="0.01" value="0"></label>
+          <label>1小節目の頭 (秒) <input type="number" id="bar-offset" step="0.01" value="0"></label>
           <button type="button" id="bar-here">今の位置を1小節目の頭に</button>
         </div>
+        <div id="bar-map" class="note" hidden><span id="bar-map-text"></span> <button type="button" id="bar-map-clear">BPM を手で指定する</button></div>
         <div id="bar-msg" class="note" aria-live="polite">BPM を入れると、小節ごとに区切って再生できます。</div>
         <div id="bar-body" hidden>
           <div class="light-stage">
@@ -58,7 +78,7 @@
             <div id="bar-dots" aria-hidden="true"></div>
             <canvas id="bar-wave" aria-label="いまの小節。押した位置へ移動します"></canvas>
           </div>
-          <div class="scan-ctl">
+          <div class="ctl">
             <button type="button" id="bar-prev">◀ 前の小節</button>
             <button type="button" id="bar-play">▶ この小節を再生</button>
             <button type="button" id="bar-next">次の小節 ▶</button>
@@ -69,125 +89,24 @@
           <p class="note">画面の光り方は指令から計算した目安です。信号は光る約1秒前から鳴るため、実物のライトで確かめるときは「止めずに続ける」で、前の小節から再生してください。</p>
         </div>
       </div>
-      <div class="mix-list"><table class="scan-table"><tbody id="mix-cues"></tbody></table></div>
+      <div class="mix-list"><table class="list-table"><tbody id="mix-cues"></tbody></table></div>
       <div class="settings">
         <label>信号の強さ <input type="range" id="mix-offset" min="-10" max="15" step="1" value="0"> <output id="mix-offset-o"></output></label>
         <label>1指令の送信回数 <input type="number" id="mix-repeat" min="1" max="3" value="2"></label>
         <label>光るのが遅いときの補正 (ms) <input type="number" id="mix-latency" min="0" max="1000" step="10" value="0"></label>
         <label>WAV 形式 <select id="mix-bits"><option value="24">24 bit（推奨）</option><option value="16">16 bit（互換性重視）</option></select></label>
       </div>
-      <div class="scan-ctl">
+      <div class="ctl">
         <button type="button" id="mix-project">プロジェクトを保存</button>
         <button type="button" id="mix-save">WAVを書き出す</button>
-        <button type="button" id="mix-sim">シミュレータで見る</button>
+        <button type="button" id="mix-signals">信号データだけ保存</button>
+        <form id="move-form"><label>指令を全部ずらす（秒） <input type="number" id="move-by" step="0.01" value="0"></label><button type="submit">ずらす</button></form>
         <button type="button" id="mix-clear">指令をすべて消す</button>
         <button type="button" id="mix-reimport" hidden>音源に入っていた指令に戻す</button>
       </div>
-      <p class="note">あとで編集を続けるときは「プロジェクトを保存」を使ってください。元の音源をそのまま入れるので、何度保存しても音質は変わりません。</p>
+      <p class="note">あとで編集を続けるときは「プロジェクトを保存」を使ってください。元の音源をそのまま入れるので、何度保存しても音質は変わりません。「信号データだけ保存」には音源が入らず、あとで別の音源に重ねられます。</p>
       <div id="mix-report" aria-live="polite"></div>
     </div>
-  </section>
-
-  <section class="panel" id="sim">
-    <h2>ライトのシミュレータ</h2>
-    <p class="note">WAV などの音源から制御信号を読み取り、ライトの光り方を音に合わせて再現します。書き出した WAV の確認に使えます。</p>
-    <input type="file" id="sim-file" accept="audio/*,.wav,.mp3,.m4a,.flac" aria-label="シミュレータで見る音源">
-    <div id="sim-info" class="note" aria-live="polite"></div>
-    <div id="sim-body" hidden>
-      <div class="light-stage">
-        <svg id="sim-light" class="light" viewBox="0 0 200 250" role="img" aria-label="ライト">
-          <rect x="91" y="150" width="18" height="92" rx="7" fill="#e9e4ec"/>
-          <rect x="84" y="150" width="32" height="14" rx="5" fill="#cfc6d4"/>
-          <path class="heart" d="M100 152C60 122 32 98 32 66 32 42 50 26 70 26c13 0 24 7 30 18 6-11 17-18 30-18 20 0 38 16 38 40 0 32-28 56-68 86z"/>
-        </svg>
-        <div id="sim-now"></div>
-        <div id="sim-tones" aria-hidden="true"></div>
-      </div>
-      <canvas id="sim-near" aria-hidden="true"></canvas>
-      <canvas id="sim-all" aria-hidden="true"></canvas>
-      <input type="range" id="sim-seek" min="0" step="0.01" value="0" aria-label="シミュレータの再生位置">
-      <div class="scan-ctl">
-        <button type="button" id="sim-play">▶ 再生</button>
-        <span id="sim-pos"></span>
-        <label>機種 <select id="sim-model"><option value="normal">通常</option><option value="strawberry">ストロベリー 🍓</option></select></label>
-      </div>
-      <p class="note">上の帯は前後5秒、下の帯は全体の光り方です。白い印が信号の鳴っている区間です。</p>
-      <div class="mix-list"><table class="scan-table"><tbody id="sim-log"></tbody></table></div>
-      <p class="note">色とテンポは有志のコード表、光り始めは「7音目が終わった瞬間」と仮定しています。実機とは、テンポや反応の遅れが違うことがあります。</p>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>消灯</h2>
-    <div class="grid" data-group="off"></div>
-    <h2>点灯</h2>
-    <div class="grid" data-group="on"></div>
-    <h2>点滅 (遅)</h2>
-    <div class="grid" data-group="blink50"></div>
-    <h2>点滅 (速)</h2>
-    <div class="grid" data-group="blink60"></div>
-    <h2>ミラクルギフトパレード</h2>
-    <div class="grid" data-group="mgp"></div>
-  </section>
-
-  <section class="panel">
-    <h2>コード直接入力</h2>
-    <form id="custom">
-      <input id="code" inputmode="numeric" maxlength="7" placeholder="例: 3234321" autocomplete="off">
-      <button type="submit">再生</button>
-      <button type="button" id="dl">WAV保存</button>
-      <span id="code-msg"></span>
-    </form>
-  </section>
-
-  <section class="panel">
-    <h2>設定</h2>
-    <div class="settings">
-      <label>音量 <input type="range" id="amp" min="0.05" max="0.9" step="0.05" value="0.5"> <output id="amp-o"></output></label>
-      <label>送信回数 <input type="number" id="repeat" min="1" max="5" value="2"></label>
-      <label>先頭の無音 (秒) <input type="number" id="lead" min="0" max="1" step="0.05" value="0.15"></label>
-      <label>パケット間隔 (秒) <input type="number" id="gap" min="0.05" max="2" step="0.05" value="0.3"></label>
-      <label>フェード (ms) <input type="number" id="ramp" min="1" max="30" step="1" value="6"></label>
-      <label class="chk"><input type="checkbox" id="keepalive" checked> 出力デバイスを起こしたままにする（先頭欠け防止）</label>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>マイクで受信テスト</h2>
-    <p class="note">スピーカーから出た信号をマイクで拾ってデコードします。音量や距離の調整に使えます（エコーキャンセル等は無効化して録音）。</p>
-    <button id="mic">受信テスト開始</button>
-    <ol id="miclog" reversed></ol>
-  </section>
-
-  <section class="panel">
-    <details>
-      <summary>全128コード</summary>
-      <div class="grid small" data-group="all"></div>
-    </details>
-  </section>
-
-  <section class="panel" id="scan">
-    <h2>全コード順番テスト</h2>
-    <p class="note">#0〜#127 を順番に鳴らします。ライトが光ったら「光った！」を押すと、いま鳴らしているコードを記録します（もう一度押すと取り消し）。記録はこのブラウザに保存されます。</p>
-    <div class="scan-now">
-      <span id="scan-pos"></span>
-      <span class="swatch" id="scan-sw"></span>
-      <strong id="scan-cur"></strong>
-    </div>
-    <button type="button" id="scan-hit">光った！</button>
-    <div class="scan-ctl">
-      <button type="button" id="scan-start">開始</button>
-      <button type="button" id="scan-prev">◀ 前</button>
-      <button type="button" id="scan-again">もう一度</button>
-      <button type="button" id="scan-next">次 ▶</button>
-      <label>待ち時間 (秒) <input type="number" id="scan-wait" min="0.2" max="10" step="0.1" value="1.5"></label>
-    </div>
-    <div class="scan-ctl">
-      <span id="scan-count"></span>
-      <button type="button" id="scan-csv">CSV保存</button>
-      <button type="button" id="scan-reset">記録をリセット</button>
-    </div>
-    <table class="scan-table"><tbody id="scan-log"></tbody></table>
   </section>
 </main>
 

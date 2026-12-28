@@ -5,13 +5,17 @@
 // sample rate so nothing is resampled on the way to the WAV.
 import { MusicMixer, normalize, packet_sec, plan_json } from './pkg/miragift_wasm.js';
 import { setupBars } from './bars.js';
+import { lightStates } from './light.js';
+import { setupMerge } from './merge.js';
+import { isMidi, parseMidi } from './midi.js';
 import { clock, createPlayer, decodeAudio } from './player.js';
 import { isProject, packProject, unpackProject } from './project.js';
-import { buildTimeline } from './simulator.js';
 
 const $ = (s) => document.querySelector(s);
 const PEAK_BLOCK = 256;
 const MAX_REPEAT = 3;
+const MIN_PERIOD = 1.08; // MIN_PERIOD_SEC in mix.rs
+const MIN_SILENCE = 5, DEFAULT_SILENCE = 180, MAX_SILENCE = 1800; // s
 
 /**
  * Turn packets read from a file back into cues. The same command following within 1.25 s is a
@@ -30,12 +34,20 @@ export function cuesFromPackets(packets, packetSec) {
   return { cues, repeat };
 }
 
-export function setupMixer({ table, swatch, beforePlay, simulate }) {
+function swatch(colors) {
+  const sw = document.createElement('div');
+  sw.className = colors.length ? 'swatch' : 'swatch unknown';
+  sw.append(...colors.map((c) => { const s = document.createElement('span'); s.style.background = c; return s; }));
+  return sw;
+}
+
+export function setupMixer(table) {
   const byCode = new Map(table.all.map((k) => [k.code, k]));
   const nameOf = new Map();
   for (const n of table.named) if (!nameOf.has(n.code)) nameOf.set(n.code, n.name);
+  const OFF_CODE = table.named.find((n) => n.group === 'off').code;
 
-  let song = null; // { name, source, key, rate, duration, channels, peaks, mixer, found }
+  let song = null; // { name, source (null = no audio), info, key, rate, duration, channels, peaks, mixer, found }
   let cues = []; // { t, code }, sorted by t
   let plan = { dropped: [], late: [], packets: [] };
   let report = null; // result of the latest render; null when cues or settings changed since
@@ -58,62 +70,171 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
   const paint = () => new Promise((r) => setTimeout(r, 30)); // let the message show before blocking
 
   // ---- loading -------------------------------------------------------------------------------
-  $('#mix-file').addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const my = ++loadToken;
+  /** Decodes audio and takes out the signals it carries. */
+  async function readAudio(name, source) {
+    const { buf, own, rate } = await decodeAudio(await source.arrayBuffer());
+    const mixer = new MusicMixer(rate);
+    const channels = Math.min(2, buf.numberOfChannels);
+    const peaks = new Float32Array(Math.ceil(buf.length / PEAK_BLOCK));
+    for (let c = 0; c < channels; c++) {
+      const d = buf.getChannelData(c);
+      for (let i = 0; i < d.length; i++) {
+        const a = Math.abs(d[i]), b = (i / PEAK_BLOCK) | 0;
+        if (a > peaks[b]) peaks[b] = a;
+      }
+      mixer.add_channel(d);
+    }
+    $('#mix-info').textContent = '音源に入っている信号を調べています…';
+    await paint();
+    const found = JSON.parse(mixer.lift_signals());
+    // Edits of a file that carries signals belong to exactly those signals: exporting a song
+    // again under the same name must not bring back older edits.
+    const id = found.packets.reduce((h, p) => [...`${p.start}${p.code}`].reduce((q, c) => (Math.imul(q, 31) + c.charCodeAt(0)) >>> 0, h), 0);
+    const key = `miragift-mix-v1:${name}:${buf.duration.toFixed(1)}${found.packets.length ? `:${id.toString(36)}` : ''}`;
+    const note = own === rate ? '元のレートのまま' : own ? `元は ${own} Hz。信号を入れるため変換` : '元のレートを判別できないため 48000 Hz で処理';
+    const info = `${name}　${clock(buf.duration)}　${rate} Hz（${note}）　${channels === 1 ? 'モノラル' : 'ステレオ'}${buf.numberOfChannels > 2 ? '（先頭2chのみ使用）' : ''}`;
+    return { name, source, key, rate, duration: buf.duration, channels, peaks, mixer, found, info };
+  }
+
+  /** A song without audio, for making signals first and adding the music later. */
+  function silence(name, seconds) {
+    const rate = 48000, duration = Math.max(MIN_SILENCE, Math.min(MAX_SILENCE, Math.ceil(seconds) || 0)), length = duration * rate;
+    const mixer = new MusicMixer(rate);
+    mixer.add_channel(new Float32Array(length));
+    return {
+      name, source: null, key: `miragift-mix-v1:signals:${name}`, rate, duration, channels: 1, mixer,
+      peaks: new Float32Array(Math.ceil(length / PEAK_BLOCK)), found: { packets: [], unreadable: 0, tone_offset_db: 0 },
+      info: `${name}　${clock(duration)}　音源なし（信号だけ）`,
+    };
+  }
+
+  function use(next) {
+    song?.mixer.free();
+    song = next;
+    $('#mix-info').textContent = song.info;
+    span = 0;
+    player.reset(song.duration);
+    $('#mix-seek').max = song.duration;
+  }
+
+  /**
+   * Replaces the song. `make` returns the new one; `edit` (as in a project file) goes with it.
+   * Returns where the edits came from, or null when loading failed or was overtaken.
+   */
+  async function open(make, edit) {
+    const my = ++loadToken, before = $('#mix-info').textContent;
     player.stop();
     $('#mix-body').hidden = true;
     $('#mix-info').textContent = '読み込み中…';
+    let next;
     try {
-      const project = (await isProject(file)) ? await unpackProject(file) : null;
-      const name = project?.name ?? file.name, source = project?.audio ?? file;
-      const { buf, own, rate } = await decodeAudio(await source.arrayBuffer());
-      if (my !== loadToken) return;
-      $('#mix-info').textContent = '音源に入っている信号を調べています…';
-      await paint();
-      if (my !== loadToken) return;
-      const mixer = new MusicMixer(rate);
-      const channels = Math.min(2, buf.numberOfChannels);
-      const peaks = new Float32Array(Math.ceil(buf.length / PEAK_BLOCK));
-      for (let c = 0; c < channels; c++) {
-        const d = buf.getChannelData(c);
-        for (let i = 0; i < d.length; i++) {
-          const a = Math.abs(d[i]), b = (i / PEAK_BLOCK) | 0;
-          if (a > peaks[b]) peaks[b] = a;
-        }
-        mixer.add_channel(d);
-      }
-      const found = JSON.parse(mixer.lift_signals());
-      song?.mixer.free();
-      // Edits of a file that carries signals belong to exactly those signals: exporting a song
-      // again under the same name must not bring back older edits.
-      const id = found.packets.reduce((h, p) => [...`${p.start}${p.code}`].reduce((q, c) => (Math.imul(q, 31) + c.charCodeAt(0)) >>> 0, h), 0);
-      const key = `miragift-mix-v1:${name}:${buf.duration.toFixed(1)}${found.packets.length ? `:${id.toString(36)}` : ''}`;
-      song = { name, source, key, rate, duration: buf.duration, channels, peaks, mixer, found };
-      const note = own === rate ? '元のレートのまま' : own ? `元は ${own} Hz。信号を入れるため変換` : '元のレートを判別できないため 48000 Hz で処理';
-      $('#mix-info').textContent = `${name}　${clock(buf.duration)}　${rate} Hz（${note}）　${channels === 1 ? 'モノラル' : 'ステレオ'}${buf.numberOfChannels > 2 ? '（先頭2chのみ使用）' : ''}`;
-      span = 0;
-      player.reset(buf.duration);
-      $('#mix-seek').max = buf.duration;
-      $('#mix-reimport').hidden = !found.packets.length;
-      const from = restore(project?.edit);
-      say();
-      $('#mix-body').hidden = false;
-      changed(false);
-      if (from !== 'browser') store();
-      if (project) say(line(from === 'project' ? 'プロジェクトを開きました' : 'このブラウザに残っていた編集内容を開きました'));
-      else if (found.packets.length) {
-        say(line(from === 'signals'
-          ? `音源に入っていた信号 ${found.packets.length} 個を、${cues.length} 件の指令として読み込みました`
-          : `音源に信号が ${found.packets.length} 個入っています。指令は、このブラウザに残っていた編集内容を使います`),
-        line('元の信号は、その前後だけ 18.25〜19.75 kHz を取り除いて消しました。書き出すときに新しい信号を入れ直します'),
-        ...(found.unreadable ? [line(`読み取れない信号が ${found.unreadable} 個ありました（消しましたが、指令にはなっていません）`, 'warn')] : []));
-      }
+      next = await make();
     } catch (err) {
-      if (my !== loadToken) return;
-      $('#mix-info').textContent = `読み込めませんでした: ${err.message || err}`;
+      if (my !== loadToken) return null;
+      $('#mix-info').textContent = song ? before : '';
+      $('#mix-body').hidden = !song;
+      $('#load-msg').textContent = `読み込めませんでした: ${err.message || err}`;
+      draw();
+      return null;
     }
+    if (my !== loadToken) { next.mixer.free(); return null; }
+    use(next);
+    $('#load-msg').textContent = '';
+    $('#audio-label').textContent = song.source ? '音源を差し替える（指令はそのまま）' : '音源を入れる（指令はそのまま）';
+    $('#mix-reimport').hidden = !song.found.packets.length;
+    merge.reset();
+    const from = restore(edit);
+    $('#mix-body').hidden = false;
+    changed(false);
+    if (from !== 'browser') store();
+    const n = song.found.packets.length, lines = [];
+    if (from === 'browser') lines.push(line('このブラウザに残っていた編集内容を開きました'));
+    if (n) {
+      lines.push(line(from === 'signals'
+        ? `音源に入っていた信号 ${n} 個を、${cues.length} 件の指令として読み込みました`
+        : `音源に信号が ${n} 個入っていましたが、指令には使っていません`),
+      line('元の信号は、その前後だけ 18.25〜19.75 kHz を取り除いて消しました。書き出すときに新しい信号を入れ直します'));
+    }
+    if (song.found.unreadable) lines.push(line(`読み取れない信号が ${song.found.unreadable} 個ありました（消しましたが、指令にはなっていません）`, 'warn'));
+    say(...lines);
+    return from;
+  }
+
+  const picked = (id, f) => $(id).addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = ''; // the same file can be chosen again
+    if (!file) return;
+    try { await f(file); } catch (err) { $('#load-msg').textContent = `読み込めませんでした: ${err.message || err}`; }
+  });
+
+  picked('#mix-file', async (file) => {
+    if (await isProject(file)) {
+      const p = await unpackProject(file);
+      await open(async () => (p.audio ? readAudio(p.name, p.audio) : silence(p.name, p.edit.duration ?? DEFAULT_SILENCE)), p.edit);
+    } else if (isMidi(await file.slice(0, 32).arrayBuffer())) {
+      const { duration } = parseMidi(await file.arrayBuffer());
+      if (await open(async () => silence(stem(file.name), duration + 2))) {
+        await merge.open(file);
+        $('#merge').scrollIntoView({ block: 'nearest' });
+      }
+    } else await open(() => readAudio(file.name, file));
+  });
+
+  picked('#audio-file', async (file) => {
+    if ((await isProject(file)) || isMidi(await file.slice(0, 32).arrayBuffer())) throw new Error('ここでは MP3 や WAV などの音源を選んでください');
+    if (await open(() => readAudio(file.name, file), toProject(state())) === 'project') {
+      const out = cues.filter((c) => c.t > song.duration).length;
+      say(line('いまの指令に音源を合わせました。位置がずれるときは「指令を全部ずらす」で合わせてください'),
+        ...(out ? [line(`${out} 件の指令は、曲の長さを超えています（一覧の赤い行）`, 'warn')] : []));
+    }
+  });
+
+  $('#new-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const seconds = parseFloat($('#new-length').value) || DEFAULT_SILENCE;
+    // Without audio, a new length keeps the work.
+    const keep = song && !song.source;
+    open(async () => silence(keep ? song.name : '信号', seconds), keep ? toProject(state()) : undefined);
+  });
+
+  // ---- merging signal data -------------------------------------------------------------------
+  const merge = setupMerge({
+    table, label, offCode: OFF_CODE,
+    async read(file) {
+      if (await isProject(file)) {
+        const { edit } = await unpackProject(file), s = fromProject(edit);
+        return { cues: usable(s.cues), bars: s.bars?.bpm || s.bars?.tempoMap ? s.bars : null, mix: s };
+      }
+      const info = $('#mix-info').textContent;
+      try {
+        const { mixer, found } = await readAudio(file.name, file);
+        mixer.free();
+        if (!found.packets.length) throw new Error('この音源には信号が入っていません');
+        const { cues: c, repeat } = cuesFromPackets(found.packets, packet_sec());
+        return { cues: c, bars: null, mix: { repeat, latency: 0, offset: Math.round(found.tone_offset_db) } };
+      } finally { $('#mix-info').textContent = info; }
+    },
+    apply(d, { shift, replace, tempo }) {
+      player.stop();
+      const moved = d.cues.map((c) => ({ t: Math.round((c.t + shift) * 1000) / 1000, code: c.code }));
+      const end = Math.max(0, ...moved.map((c) => c.t));
+      if (!song.source && end > song.duration) use(silence(song.name, end + 2)); // nothing fixes the length yet
+      const fits = moved.filter((c) => c.t >= 0 && c.t <= song.duration);
+      const known = new Set(replace ? [] : cues.map((c) => `${c.t}:${c.code}`));
+      const fresh = fits.filter((c) => { const k = `${c.t}:${c.code}`; return !known.has(k) && known.add(k); });
+      const s = state();
+      apply({
+        ...s,
+        ...(replace && d.mix ? { offset: d.mix.offset, repeat: d.mix.repeat, latency: d.mix.latency } : {}),
+        cues: replace ? (d.midi ? startOff(fresh) : fresh) : [...cues, ...fresh],
+        bars: tempo && d.bars ? { ...d.bars, offset: Math.round(((d.bars.offset ?? 0) + shift) * 1000) / 1000, mode: s.bars.mode } : s.bars,
+      });
+      changed();
+      const out = moved.length - fits.length;
+      return `${fresh.length} 件の指令を${replace ? '入れました（元の指令は置き換え）' : '追加しました'}`
+        + (out ? `。曲の範囲外の ${out} 件は入れていません` : '')
+        + (plan.dropped.length ? `。間隔が近すぎるなどで送れない指令が ${plan.dropped.length} 件あります（一覧の赤い行）` : '');
+    },
   });
 
   // ---- saving edits --------------------------------------------------------------------------
@@ -129,14 +250,22 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
     cues: s.cues.map((c) => ({ time: c.t, code: c.code })),
     mix: { toneOffsetDb: s.offset, repeat: s.repeat, latencySec: s.latency, wavBits: s.bits },
     bars: s.bars,
+    ...(song.source ? {} : { duration: song.duration }),
   });
   const fromProject = (p) => ({
     cues: (p.cues ?? []).map((c) => ({ t: c.time, code: c.code })),
     offset: p.mix?.toneOffsetDb, repeat: p.mix?.repeat, latency: p.mix?.latencySec, bits: p.mix?.wavBits, bars: p.bars,
   });
 
+  const usable = (list) => (list ?? []).filter((c) => Number.isFinite(c.t) && byCode.has(c.code)).map((c) => ({ t: c.t, code: c.code }));
+  // The light is off until the first command. New songs say so with a command at the start, which
+  // gives way (in `changed`) to any command too close to send both.
+  const START = Math.ceil(packet_sec() * 100) / 100;
+  const startOff = (list) => [{ t: START, code: OFF_CODE }, ...list];
+  const isStartOff = (c) => c?.t === START && c.code === OFF_CODE;
+
   function apply(s) {
-    cues = (s.cues ?? []).filter((c) => Number.isFinite(c.t) && byCode.has(c.code)).map((c) => ({ t: c.t, code: c.code }));
+    cues = usable(s.cues);
     $('#mix-offset').value = s.offset ?? 0;
     $('#mix-repeat').value = s.repeat ?? 2;
     $('#mix-latency').value = Math.round((s.latency ?? 0) * 1e6) / 1000;
@@ -155,14 +284,14 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
     if (edit) {
       const wanted = fromProject(edit);
       const same = !kept?.cues?.length || JSON.stringify(kept.cues) === JSON.stringify(wanted.cues);
-      if (same || confirm('この曲には、このブラウザに残っている別の編集内容があります。プロジェクトファイルの内容で置き換えますか？')) {
+      if (same || confirm('この曲には、このブラウザに残っている別の編集内容があります。いま開こうとしている指令で置き換えますか？')) {
         apply(wanted);
         return 'project';
       }
     }
     if (kept) { apply(kept); return 'browser'; }
     bars.load(song, null);
-    cues = [];
+    cues = startOff([]);
     if (!song.found.packets.length) return 'none';
     applyFound();
     return 'signals';
@@ -177,6 +306,8 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
   // ---- cues ----------------------------------------------------------------------------------
   function changed(save = true) {
     cues.sort((a, b) => a.t - b.t);
+    const start = cues.findIndex(isStartOff);
+    if (start >= 0 && cues.some((c, i) => i !== start && c.t - START < MIN_PERIOD)) cues.splice(start, 1);
     report = null;
     const o = opts();
     plan = JSON.parse(plan_json(Float64Array.from(cues, (c) => c.t), song.duration, o.repeat, o.latency));
@@ -193,7 +324,7 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
   /** Tell the bar preview what the light does: as planned, or once rendered, as read back. */
   function preview() {
     const packets = plan.packets.map((p, i) => ({ start: p.start, code: cues[p.cue].code, valid: report?.packets[i]?.verified ?? true }));
-    bars.update(buildTimeline(packets, table.all, $('#bar-model').value, packet_sec() + opts().latency).states, cues);
+    bars.update(lightStates(packets, table.all, $('#bar-model').value, packet_sec() + opts().latency), cues);
   }
   $('#bar-model').addEventListener('change', () => song && preview());
 
@@ -206,7 +337,7 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
   function renderCues() {
     const problem = (i) => {
       if (plan.dropped.includes(i)) return '送れません：前の指令から1.08秒以上あけるか、曲の範囲内に置いてください';
-      if (plan.late.includes(i)) return '曲の先頭に近いため、指定より遅れて光ります';
+      if (plan.late.includes(i) && !isStartOff(cues[i])) return '曲の先頭に近いため、指定より遅れて光ります';
       return '';
     };
     $('#mix-cues').replaceChildren(...cues.map((c, i) => {
@@ -249,6 +380,18 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
     if (cues.length && confirm('この曲の指令をすべて消しますか？')) { cues = []; changed(); }
   });
 
+  $('#move-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const by = parseFloat($('#move-by').value) || 0;
+    if (!song || !by || !cues.length) return;
+    if (cues.some((c) => c.t + by < 0)) { say(line('曲の先頭より前に出る指令があるため、ずらせません', 'warn')); return; }
+    player.stop();
+    const s = state(), at = (t) => Math.round((t + by) * 1000) / 1000;
+    apply({ ...s, cues: cues.map((c) => ({ ...c, t: at(c.t) })), bars: { ...s.bars, offset: at(s.bars.offset) } });
+    changed();
+    say(line(`指令と小節の位置を ${by} 秒ずらしました`));
+  });
+
   // ---- rendering -----------------------------------------------------------------------------
   async function ensureRendered() {
     if (report) return report;
@@ -262,11 +405,11 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
     if (!r.packets.length) out.push(line('送る信号がありません。波形の位置を選んで色を追加してください。', 'warn'));
     else {
       out.push(line(`信号 ${r.packets.length} 個（すべて先頭に 18.5 kHz の同期音つき）。合成後の音を読み直し、${r.packets.length - bad.length} 個を正しく確認`));
-      out.push(line(`音楽 ${r.music_db} dBFS、信号 ${r.tone_db} dBFS（どちらも RMS）`));
-      out.push(line(cleared ? `${cleared} 個の前後だけ、音楽の 18.25〜19.75 kHz を取り除きました（信号と重なるため）` : '音楽の高音域は削っていません'));
+      out.push(line(song.source ? `音楽 ${r.music_db} dBFS、信号 ${r.tone_db} dBFS（どちらも RMS）` : `信号 ${r.tone_db} dBFS（RMS）。音源がないので、信号だけの音になります`));
+      if (song.source) out.push(line(cleared ? `${cleared} 個の前後だけ、音楽の 18.25〜19.75 kHz を取り除きました（信号と重なるため）` : '音楽の高音域は削っていません'));
       if (bad.length) out.push(line(`読み取れなかった信号: ${bad.map((p) => clock(p.start)).join('、')}。「信号の強さ」を上げてください`, 'warn'));
     }
-    out.push(line(r.gain_db < 0 ? `音割れを防ぐため、曲全体を一律 ${r.gain_db} dB 下げました（圧縮はしていません）` : '音量は変えていません'));
+    if (song.source) out.push(line(r.gain_db < 0 ? `音割れを防ぐため、曲全体を一律 ${r.gain_db} dB 下げました（圧縮はしていません）` : '音量は変えていません'));
     if (r.dropped.length) out.push(line(`${r.dropped.length} 個の指令は送れません（一覧の赤い行）`, 'warn'));
     say(...out);
     return report;
@@ -292,6 +435,10 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
     const s = song;
     download(await packProject(s.name, s.source, toProject(state())), `${stem(s.name)}.miragift`);
   }));
+  $('#mix-signals').addEventListener('click', guarded($('#mix-signals'), async () => {
+    const s = song;
+    download(await packProject(stem(s.name), null, { ...toProject(state()), duration: s.duration }), `${stem(s.name)}${s.source ? '-信号' : ''}.miragift`);
+  }));
   $('#mix-save').addEventListener('click', guarded($('#mix-save'), async () => {
     const s = song;
     await ensureRendered();
@@ -301,7 +448,6 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
   // ---- playback ------------------------------------------------------------------------------
   const play = (rangeAt) => guarded($('#mix-play'), async () => {
     if (player.playing) { player.stop(); return; }
-    beforePlay();
     await player.unlock(song.rate);
     const s = song;
     await ensureRendered();
@@ -312,13 +458,6 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
   })();
   $('#mix-play').addEventListener('click', () => play());
   $('#mix-seek').addEventListener('input', (e) => player.seek(parseFloat(e.target.value)));
-
-  $('#mix-sim').addEventListener('click', guarded($('#mix-sim'), async () => {
-    const s = song;
-    await ensureRendered();
-    // Hand over the exact bytes that would be saved, so the simulator judges the real file.
-    await simulate(s.mixer.wav(parseInt($('#mix-bits').value, 10)).buffer, `${s.name}（書き出す内容）`);
-  }));
 
   // ---- timeline ------------------------------------------------------------------------------
   const cv = $('#mix-wave');
@@ -383,6 +522,4 @@ export function setupMixer({ table, swatch, beforePlay, simulate }) {
   $('#mix-in').addEventListener('click', () => zoom(0.5));
   $('#mix-out').addEventListener('click', () => zoom(2));
   new ResizeObserver(draw).observe(cv);
-
-  return { stop: player.stop };
 }
