@@ -127,13 +127,15 @@ export function setupMerge({ table, offCode, read, apply, beforeListen, untouche
     renderNotes();
   }
 
-  function merge() {
+  async function merge() {
     const { cues, skipped } = data.midi ? midiCues() : { cues: data.cues, skipped: 0 };
-    const text = apply({ ...data, cues }, {
+    const from = data;
+    const text = (await apply({ ...data, cues }, {
       shift: parseFloat($('#merge-shift').value) || 0,
       replace: $('#merge-how').value === 'replace',
       tempo: $('#merge-tempo').checked,
-    }) + skippedText(skipped);
+    })) + skippedText(skipped);
+    if (from !== data) return text;
     $('#merge-info').textContent = text;
     done = true;
     return text;

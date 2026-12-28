@@ -2,7 +2,7 @@
 // chosen, so saving and opening again loses nothing. The format is described in PROJECT_FORMAT.md.
 
 const FORMAT = 'miragift-project';
-const VERSION = 1;
+const VERSION = 2; // 1: one song, 2: several joined; single songs are still written as 1
 
 const CRC = Uint32Array.from({ length: 256 }, (_, n) => {
   for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
@@ -78,16 +78,31 @@ export async function isProject(blob) {
   return b[0] === 0x50 && b[1] === 0x4b && b[2] === 3 && b[3] === 4;
 }
 
-/** `audio` is the original file, or null for signals only; `edit` everything else worth keeping (plain JSON). */
-export async function packProject(name, audio, edit) {
-  const path = `audio/${name.replace(/[\\/]/g, '_')}`;
-  const json = JSON.stringify({ format: FORMAT, version: VERSION, name, audio: audio ? { path, name } : null, ...edit }, null, 2);
-  const files = [{ name: 'project.json', bytes: new TextEncoder().encode(json) }];
-  if (audio) files.push({ name: path, bytes: new Uint8Array(await audio.arrayBuffer()) });
-  return zip(files);
+/**
+ * `parts` are the pieces of the song in order, `{ name, source, duration, gap }`: `source` is the
+ * original file, or null for `duration` seconds of silence. A piece that repeats is the same object
+ * again and is stored once. `edit` is everything else worth keeping (plain JSON).
+ */
+export async function packProject(name, parts, edit) {
+  const files = [], safe = (n) => n.replace(/[\\/]/g, '_');
+  const keep = async (path, source) => { files.push({ name: path, bytes: new Uint8Array(await source.arrayBuffer()) }); return path; };
+  let head;
+  if (parts.length === 1) {
+    const { source } = parts[0];
+    head = { version: 1, name, audio: source ? { path: await keep(`audio/${safe(name)}`, source), name } : null };
+  } else {
+    const all = [...new Set(parts)], sources = [];
+    for (const [i, p] of all.entries()) {
+      sources.push(p.source ? { name: p.name, path: await keep(`audio/${i + 1}-${safe(p.name)}`, p.source) }
+        : { name: p.name, path: null, duration: p.duration, ...(p.gap ? { gap: true } : {}) });
+    }
+    head = { version: 2, name, sources, parts: parts.map((p) => all.indexOf(p)) };
+  }
+  const json = JSON.stringify({ format: FORMAT, ...head, ...edit }, null, 2);
+  return zip([{ name: 'project.json', bytes: new TextEncoder().encode(json) }, ...files]);
 }
 
-/** Returns `{ name, audio, edit }`, the arguments given to `packProject`. */
+/** Returns `{ name, parts, edit }`, the arguments given to `packProject`. */
 export async function unpackProject(blob) {
   let files, edit;
   try {
@@ -99,9 +114,19 @@ export async function unpackProject(blob) {
   }
   if (edit?.format !== FORMAT) throw new Error('ミラギフ棒コントローラーのプロジェクトではありません');
   if (!(edit.version <= VERSION)) throw new Error('新しい版で保存されたプロジェクトです。ページを再読み込みしてください');
+  const audio = async (path) => {
+    const read = files.get(path);
+    if (!read) throw new Error('プロジェクトに音源が入っていません');
+    return new Blob([await read()]);
+  };
   const name = String(edit.name || edit.audio?.name || 'audio');
-  if (!edit.audio) return { name, audio: null, edit };
-  const read = files.get(edit.audio.path);
-  if (!read) throw new Error('プロジェクトに音源が入っていません');
-  return { name, audio: new Blob([await read()]), edit };
+  if (edit.version !== 2) return { name, parts: [{ name, source: edit.audio ? await audio(edit.audio.path) : null, duration: edit.duration }], edit };
+  const sources = [];
+  for (const s of edit.sources ?? []) {
+    if (!s.path && !(s.duration > 0)) throw new Error('プロジェクトの曲の長さが正しくありません');
+    sources.push({ name: String(s.name), source: s.path ? await audio(s.path) : null, duration: s.duration, ...(s.gap ? { gap: true } : {}) });
+  }
+  const parts = (edit.parts ?? []).map((i) => sources[i]);
+  if (!parts.length || parts.includes(undefined)) throw new Error('プロジェクトの曲の並びが正しくありません');
+  return { name, parts, edit };
 }

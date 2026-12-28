@@ -54,42 +54,77 @@ export function setupBars({ player, play, busy, label, saved, peakBlock }) {
   let states = [];
   let cues = [];
   let shown = -1;
-  let tempoMap = null;
+  let conf = []; // { bpm, beats, offset, tempoMap? } for each of song.sources; offsets count from its start
+  let shownSource = -1; // the source whose settings the form shows: the one being played
+  let els = []; // the button of each bar
   const num = (id) => parseFloat($(id).value);
+  const partAt = (t) => Math.max(0, Math.min(song.parts.length - 1, lastAt(song.starts, t + 1e-6, (x) => x)));
 
-  const settings = () => ({
-    bpm: num('#bar-bpm') || null,
-    beats: Math.round(num('#bar-beats')) || 4,
-    offset: num('#bar-offset') || 0,
-    mode: $('#bar-mode').value,
-    ...(tempoMap ? { tempoMap } : {}),
-  });
-  const indexAt = (t) => Math.max(0, lastAt(bars, t + 1e-6, (b) => b.from));
-  const rangeAt = (t) => {
-    const mode = $('#bar-mode').value, b = bars[indexAt(t)];
-    return mode === 'through' || !b ? null : { from: b.from, to: b.to, loop: mode === 'loop' };
+  const settings = () => {
+    const mode = $('#bar-mode').value;
+    if (conf.length > 1) return { mode, sources: conf };
+    const { tempoMap, ...c } = conf[0];
+    return { ...c, mode, ...(tempoMap ? { tempoMap } : {}) };
   };
+  const clean = (s) => ({
+    bpm: s?.bpm ?? null, beats: s?.beats ?? 4, offset: s?.offset ?? 0,
+    ...(validMap(s?.tempoMap) ? { tempoMap: s.tempoMap } : {}),
+  });
+  const usable = (s, length) => (s.tempoMap || (s.bpm >= 20 && s.bpm <= 400 && s.beats >= 1 && s.beats <= 16)) && s.offset < length;
 
-  function split() {
-    const s = settings();
-    const ok = (tempoMap || (s.bpm >= 20 && s.bpm <= 400 && s.beats >= 1 && s.beats <= 16)) && s.offset < song.duration;
-    bars = ok ? splitBars(s, song.duration, song.rate) : [];
-    $('#bar-body').hidden = !ok;
+  /** Shows the settings of the song at the playhead, except while they are being typed. */
+  function form() {
+    const part = partAt(player.now()), i = song.sources.indexOf(song.parts[part]);
+    if (i === shownSource || (shownSource >= 0 && $('#bar-form').contains(document.activeElement))) return;
+    shownSource = i;
+    $('#bar-bpm').value = conf[i].bpm ?? '';
+    $('#bar-beats').value = conf[i].beats;
+    $('#bar-offset').value = conf[i].offset;
+    $('#bar-song').hidden = song.parts.length === 1;
+    $('#bar-song').textContent = `いまの位置の曲「${song.parts[part].name}」の設定です。曲ごとに指定できます。`;
+    notes();
+  }
+  function notes() {
+    const { tempoMap, ...s } = conf[shownSource], part = song.parts.indexOf(song.sources[shownSource]);
+    const ok = usable(conf[shownSource], song.starts[part + 1] - song.starts[part]);
     for (const id of ['#bar-bpm', '#bar-beats']) $(id).disabled = !!tempoMap;
     $('#bar-map').hidden = !tempoMap;
     if (tempoMap) {
       const t = tempoMap.tempos.map((x) => Math.round(x.bpm)), lo = Math.min(...t), hi = Math.max(...t);
       $('#bar-map-text').textContent = `MIDI のテンポと拍子を使っています（♩＝${lo === hi ? lo : `${lo}〜${hi}`}）`;
     }
-    $('#bar-msg').textContent = ok ? '' : !$('#bar-bpm').value ? 'BPM を入れると、小節ごとに区切って再生できます。' : 'BPM は 20〜400、拍子は 1〜16、1小節目の頭は曲の範囲内で指定してください';
-    $('#bar-list').replaceChildren(...bars.map((b, i) => {
-      const el = document.createElement('button');
+    $('#bar-msg').textContent = ok ? '' : !s.bpm ? 'BPM を入れると、小節ごとに区切って再生できます。' : 'BPM は 20〜400、拍子は 1〜16、1小節目の頭は曲の範囲内で指定してください';
+  }
+  const indexAt = (t) => Math.max(0, lastAt(bars, t + 1e-6, (b) => b.from));
+  const rangeAt = (t) => {
+    const mode = $('#bar-mode').value, b = bars[indexAt(t)];
+    return mode === 'through' || !b ? null : { from: b.from, to: b.to, loop: mode === 'loop' };
+  };
+
+  /** The bars of every song in turn. Next to songs with bars, one without counts as a single piece. */
+  function split() {
+    const snap = (t) => Math.round(t * song.rate) / song.rate;
+    let any = false;
+    bars = song.parts.flatMap((p, part) => {
+      const at = song.starts[part], length = song.starts[part + 1] - at, s = conf[song.sources.indexOf(p)];
+      if (!usable(s, length)) return [{ n: null, part, from: at, to: at + length, beats: [] }];
+      any = true;
+      return splitBars(s, length, song.rate).map((b) => ({ n: b.n, part, from: snap(at + b.from), to: snap(at + b.to), beats: b.beats.map((x) => at + x) }));
+    });
+    if (!any) bars = [];
+    $('#bar-body').hidden = !any;
+    els = [];
+    $('#bar-list').replaceChildren(...bars.flatMap((b, i) => {
+      const el = document.createElement('button'), name = song.parts[b.part].name;
       el.type = 'button';
-      el.setAttribute('aria-label', `${b.n}小節目へ移動`);
-      const n = document.createElement('span'); n.textContent = b.n;
+      el.setAttribute('aria-label', `${song.parts.length > 1 ? `${name} の` : ''}${b.n === null ? '先頭' : `${b.n}小節目`}へ移動`);
+      const n = document.createElement('span'); n.textContent = b.n ?? '全体';
       el.append(document.createElement('i'), n);
-      el.addEventListener('click', () => player.seek(bars[i].from));
-      return el;
+      el.addEventListener('click', () => player.seek(b.from));
+      els.push(el);
+      if (song.parts.length === 1 || bars[i - 1]?.part === b.part) return [el];
+      const title = document.createElement('div'); title.textContent = name;
+      return [title, el];
     }));
     paint();
   }
@@ -103,7 +138,7 @@ export function setupBars({ player, play, busy, label, saved, peakBlock }) {
         const c = colorAt(states, b.from + ((k + 0.5) / N) * (b.to - b.from)) ?? 'transparent';
         stops.push(`${c} ${(k / N) * 100}% ${((k + 1) / N) * 100}%`);
       }
-      $('#bar-list').children[i].firstChild.style.backgroundImage = `linear-gradient(90deg, ${stops.join(',')})`;
+      els[i].firstChild.style.backgroundImage = `linear-gradient(90deg, ${stops.join(',')})`;
     });
     shown = -1;
     draw();
@@ -115,7 +150,7 @@ export function setupBars({ player, play, busy, label, saved, peakBlock }) {
     light.classList.toggle('on', !!color);
     if (color) light.style.setProperty('--light', color); else light.style.removeProperty('--light');
     const st = states[lastAt(states, t, (x) => x.t)];
-    setText($('#bar-now'), `${b ? `${b.n}小節目　` : ''}${st ? label(st.code) : 'off'}`);
+    setText($('#bar-now'), `${b && b.n !== null ? `${b.n}小節目　` : ''}${st ? label(st.code) : 'off'}`);
     const beats = b?.beats ?? [], beat = lastAt(beats, t + 1e-6, (x) => x), dots = $('#bar-dots');
     if (dots.children.length !== beats.length) {
       dots.replaceChildren(...beats.map((_, k) => { const d = document.createElement('span'); d.textContent = k + 1; return d; }));
@@ -126,13 +161,14 @@ export function setupBars({ player, play, busy, label, saved, peakBlock }) {
   function draw() {
     if (!song || $('#mix-body').hidden) return;
     const t = player.now(), i = indexAt(t), b = bars[i];
+    form();
     drawLight(t, b);
     if (!b) return;
     setText($('#bar-play'), player.playing || busy() ? '■ 停止' : '▶ この小節を再生');
     $('#bar-prev').disabled = i === 0;
     $('#bar-next').disabled = i === bars.length - 1;
     if (i !== shown) {
-      const list = $('#bar-list'), el = list.children[i];
+      const list = $('#bar-list'), el = els[i];
       list.querySelector('.cur')?.classList.remove('cur');
       el.classList.add('cur');
       // Scroll the list only, never the page.
@@ -183,18 +219,27 @@ export function setupBars({ player, play, busy, label, saved, peakBlock }) {
   const edited = () => {
     if (!song) return;
     player.stop(); // the range being played may no longer be a bar
+    const { tempoMap } = conf[shownSource];
+    conf[shownSource] = {
+      bpm: num('#bar-bpm') || null, beats: Math.round(num('#bar-beats')) || 4, offset: num('#bar-offset') || 0,
+      ...(tempoMap ? { tempoMap } : {}),
+    };
+    notes();
     split();
     saved();
   };
   for (const id of ['#bar-bpm', '#bar-beats', '#bar-offset']) $(id).addEventListener('input', edited);
   $('#bar-mode').addEventListener('change', () => { if (player.playing) player.seek(player.now()); saved(); });
   $('#bar-here').addEventListener('click', () => {
-    $('#bar-offset').value = player.now().toFixed(3);
+    const t = player.now(), part = partAt(t);
+    shownSource = -1; // the form may still show the song before
+    form();
+    $('#bar-offset').value = (t - song.starts[part]).toFixed(3);
     edited();
   });
   $('#bar-map-clear').addEventListener('click', () => {
-    $('#bar-bpm').value = Math.round(tempoMap.tempos[0].bpm * 1000) / 1000;
-    tempoMap = null;
+    $('#bar-bpm').value = Math.round(conf[shownSource].tempoMap.tempos[0].bpm * 1000) / 1000;
+    delete conf[shownSource].tempoMap;
     edited();
   });
   new ResizeObserver(draw).observe(cv);
@@ -202,16 +247,17 @@ export function setupBars({ player, play, busy, label, saved, peakBlock }) {
   return {
     settings,
     draw,
+    /** Settings of one source of the song. */
+    of: (source) => conf[song.sources.indexOf(source)],
     /** Start times of the bars, for the main timeline. */
-    get starts() { return bars.filter((b) => b.beats[0] >= 0).map((b) => b.beats[0]); },
+    get starts() { return bars.filter((b) => b.beats[0] >= song.starts[b.part]).map((b) => b.beats[0]); },
     load(newSong, s) {
       song = newSong;
-      tempoMap = validMap(s?.tempoMap) ? s.tempoMap : null;
-      $('#bar-bpm').value = s?.bpm ?? '';
-      $('#bar-beats').value = s?.beats ?? 4;
-      $('#bar-offset').value = s?.offset ?? 0;
+      conf = song.sources.map((_, i) => clean(s?.sources ? s.sources[i] : i ? null : s));
       $('#bar-mode').value = ['loop', 'once', 'through'].includes(s?.mode) ? s.mode : 'loop';
       states = []; cues = [];
+      shownSource = -1;
+      form();
       split();
     },
     update(newStates, newCues) { states = newStates; cues = newCues; paint(); },

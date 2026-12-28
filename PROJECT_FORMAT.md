@@ -30,7 +30,7 @@
 
 | 項目 | 意味 |
 |---|---|
-| `version` | 古い実装では正しく読めない変更をしたときに上げる。自分より新しい版のファイルは開かない |
+| `version` | 1 曲なら 1、曲をつなげたものは 2（下記）。古い実装では正しく読めない変更をしたときに上げる。自分より新しい版のファイルは開かない |
 | `name` | 曲の名前（音源があればそのファイル名） |
 | `audio.path` / `audio.name` | ZIP 内の位置 / 元のファイル名。信号だけのファイルでは `audio` が `null` |
 | `duration` | 長さ（秒）。信号だけのファイルにある |
@@ -44,3 +44,31 @@
 | `bars.beats` / `bars.offset` | 1 小節の拍数 / 1 小節目の頭（秒、負も可） |
 | `bars.tempoMap` | MIDI から取り込んだテンポと拍子。あれば `bpm` と `beats` の代わりに使う。`tempos: [{ q, bpm }]`、`meters: [{ q, num, den }]` で、`q` は 1 小節目の頭からの四分音符の数、`bpm` は四分音符のテンポ |
 | `bars.mode` | 小節の再生方法（`loop` 繰り返す / `once` 1 小節で止まる / `through` 止めずに続ける） |
+
+## 曲をつなげたもの（version 2）
+
+`audio` と `duration` の代わりに、曲の一覧 `sources` と並び順 `parts` を持ちます。くり返す曲の音源は 1 つだけ入れます。
+
+```json
+{
+  "format": "miragift-project",
+  "version": 2,
+  "name": "a＋b",
+  "sources": [
+    { "name": "a.mp3", "path": "audio/1-a.mp3" },
+    { "name": "無音", "path": null, "duration": 2, "gap": true },
+    { "name": "b.wav", "path": "audio/3-b.wav" }
+  ],
+  "parts": [0, 1, 2, 1, 2],
+  "cues": [],
+  "bars": { "mode": "loop", "sources": [{ "bpm": 128, "beats": 4, "offset": 0.35 }, null, null] }
+}
+```
+
+| 項目 | 意味 |
+|---|---|
+| `sources[].path` | ZIP 内の位置。音源のない部分は `null` で、`duration`（秒）が長さになる |
+| `sources[].gap` | 曲の間に入れた無音なら `true` |
+| `parts` | 鳴らす順の、`sources` の番号（0 から） |
+| `cues[].time` | つなげた全体の先頭からの秒 |
+| `bars.sources` | `sources` と同じ順の小節の設定。`offset` はその曲の先頭からの秒。`sources` が 1 種類だけなら version 1 と同じ形 |

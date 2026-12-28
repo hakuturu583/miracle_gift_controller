@@ -66,6 +66,25 @@
         </div>
       </details>
 
+      <details id="join">
+        <summary>曲をつなげる・くり返す</summary>
+        <ol id="join-list"></ol>
+        <p id="join-note" class="note" hidden>つなげた曲は、ページを閉じると開き直せません。続きを編集するときは「プロジェクトを保存」で残してください。</p>
+        <div id="join-info" class="note" aria-live="polite"></div>
+        <h4>うしろに曲をつなげる</h4>
+        <p><label>曲の間の無音（秒） <input type="number" id="join-gap" min="0" max="600" step="any" value="0"></label></p>
+        <p><label for="join-file">つなげるファイル（MP3 などの音源、信号入りの WAV、.miragift。まとめて選べます）</label><br><input type="file" id="join-file" multiple></p>
+        <h4>くり返す</h4>
+        <form id="repeat-form">
+          <label>対象 <select id="repeat-what"></select></label>
+          <label>合計 <input type="number" id="repeat-times" min="2" max="50" step="1" value="2"> 回</label>
+          <label>間の無音（秒） <input type="number" id="repeat-gap" min="0" max="600" step="any" value="0"></label>
+          <label>2回目以降のライト <select id="repeat-light"><option value="same">同じ光り方をくり返す</option><option value="off">くり返さず消灯する</option><option value="keep">くり返さず直前の色のままにする</option></select></label>
+          <button type="submit">くり返しを入れる</button>
+        </form>
+        <p class="note">くり返しは、書き出す WAV にもそのまま入ります。2回目以降だけ別の色にすることもできます。</p>
+      </details>
+
       <h2>色を置く</h2>
       <p class="note">光らせたい位置で色を押します。再生中でも押せます。</p>
       <div class="grid small" id="mix-palette"></div>
@@ -81,7 +100,8 @@
 
       <details id="bars" open>
         <summary>小節ごとに再生する</summary>
-        <div class="settings">
+        <div id="bar-song" class="note" hidden></div>
+        <div class="settings" id="bar-form">
           <label>BPM <input type="number" id="bar-bpm" min="20" max="400" step="any" inputmode="decimal" placeholder="例: 128"></label>
           <label>1小節の拍数 <input type="number" id="bar-beats" min="1" max="16" step="1" value="4"></label>
           <label>1小節目の頭 (秒) <input type="number" id="bar-offset" step="0.01" value="0"></label>

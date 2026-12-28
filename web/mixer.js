@@ -8,7 +8,7 @@ import { setupBars } from './bars.js';
 import { lightStates } from './light.js';
 import { setupMerge } from './merge.js';
 import { isMidi, parseMidi } from './midi.js';
-import { clock, createPlayer, decodeAudio, setText } from './player.js';
+import { clock, createPlayer, decodeAudio, headerRate, setText, workRate } from './player.js';
 import { isProject, packProject, unpackProject } from './project.js';
 
 const $ = (s) => document.querySelector(s);
@@ -16,6 +16,7 @@ const PEAK_BLOCK = 256;
 const MAX_REPEAT = 3;
 const MIN_PERIOD = 1.08; // MIN_PERIOD_SEC in mix.rs
 const MIN_SILENCE = 5, DEFAULT_SILENCE = 180, MAX_SILENCE = 1800; // s
+const MAX_JOINED = 1800; // longest joined song (s): all of it is held in memory
 
 /**
  * Turn packets read from a file back into cues. The same command following within 1.25 s is a
@@ -47,7 +48,10 @@ export function setupMixer(table) {
   for (const n of table.named) if (!nameOf.has(n.code)) nameOf.set(n.code, n.name);
   const OFF_CODE = table.named.find((n) => n.group === 'off').code;
 
-  let song = null; // { name, source (null = no audio), info, key, rate, duration, channels, peaks, mixer, found }
+  // { name, base (file name without extension), parts, sources, starts, hasAudio, info, key, rate, duration, channels, peaks, mixer, found }
+  // `parts` are the pieces in order (see project.js), `sources` the different ones among them, and
+  // `starts` where each part begins, followed by the end of the song (s).
+  let song = null;
   let cues = []; // { t, code }, sorted by t
   let plan = { dropped: [], late: [], packets: [] };
   let report = null; // result of the latest render; null when cues or settings changed since
@@ -73,41 +77,77 @@ export function setupMixer(table) {
   const paint = () => new Promise((r) => setTimeout(r, 30)); // let the message show before blocking
 
   // ---- loading -------------------------------------------------------------------------------
-  /** Decodes audio and takes out the signals it carries. */
-  async function readAudio(name, source) {
-    const { buf, own, rate } = await decodeAudio(await source.arrayBuffer());
-    const mixer = new MusicMixer(rate);
-    const channels = Math.min(2, buf.numberOfChannels);
-    const peaks = new Float32Array(Math.ceil(buf.length / PEAK_BLOCK));
+  const stem = (name) => name.replace(/\.[^.]+$/, '').replace(/-miragift$/, '');
+  /** A piece without audio, for making signals first and adding the music later. */
+  const blank = (name, seconds) => ({ name, source: null, duration: Math.max(MIN_SILENCE, Math.min(MAX_SILENCE, Math.ceil(seconds) || 0)) });
+  const audioKey = (name, seconds) => `miragift-mix-v1:${name}:${seconds.toFixed(1)}`;
+  const tooLong = () => new Error(`つなげた長さが ${MAX_JOINED / 60} 分を超えるため、できません`);
+
+  function joinedName(parts) {
+    const songs = parts.filter((p) => !p.gap), names = [...new Set(songs)].map((p) => stem(p.name));
+    const name = names.length === 1 ? `${names[0]}×${songs.length}` : names.join('＋');
+    return name.length > 60 ? `${names[0].slice(0, 40)} ほか` : name || '無音';
+  }
+
+  /** Makes a song of its parts: decodes them, lines them up and takes out the signals they carry. */
+  async function build(parts) {
+    const sources = [...new Set(parts)], decoded = new Map(), own = new Map();
+    for (const s of sources) if (s.source) own.set(s, headerRate(await s.source.arrayBuffer()));
+    // Joined files share one rate, the highest, so that none loses treble.
+    const rate = own.size ? Math.max(...[...own.values()].map(workRate)) : 48000;
+    let channels = 1;
+    for (const s of own.keys()) {
+      const buf = await decodeAudio(await s.source.arrayBuffer(), rate);
+      decoded.set(s, buf);
+      channels = Math.max(channels, Math.min(2, buf.numberOfChannels));
+    }
+    const at = [0];
+    for (const p of parts) at.push(at.at(-1) + (decoded.get(p)?.length ?? Math.round(p.duration * rate)));
+    const length = at.at(-1), duration = length / rate, joined = parts.length > 1;
+    if (joined && duration > MAX_JOINED) throw tooLong();
+    const mixer = new MusicMixer(rate), peaks = new Float32Array(Math.ceil(length / PEAK_BLOCK));
     for (let c = 0; c < channels; c++) {
-      const d = buf.getChannelData(c);
+      const of = (buf) => buf.getChannelData(Math.min(c, buf.numberOfChannels - 1)); // mono: same on both sides
+      let d;
+      if (!joined && own.size) d = of(decoded.get(parts[0]));
+      else {
+        d = new Float32Array(length);
+        parts.forEach((p, i) => { if (p.source) d.set(of(decoded.get(p)), at[i]); });
+      }
       for (let i = 0; i < d.length; i++) {
         const a = Math.abs(d[i]), b = (i / PEAK_BLOCK) | 0;
         if (a > peaks[b]) peaks[b] = a;
       }
       mixer.add_channel(d);
     }
-    $('#mix-info').textContent = '音源に入っている信号を調べています…';
-    await paint();
-    const found = JSON.parse(mixer.lift_signals());
+    let found = { packets: [], unreadable: 0, tone_offset_db: 0 };
+    if (own.size) {
+      $('#mix-info').textContent = '音源に入っている信号を調べています…';
+      await paint();
+      found = JSON.parse(mixer.lift_signals());
+    }
     // Edits of a file that carries signals belong to exactly those signals: exporting a song
     // again under the same name must not bring back older edits.
     const id = found.packets.reduce((h, p) => [...`${p.start}${p.code}`].reduce((q, c) => (Math.imul(q, 31) + c.charCodeAt(0)) >>> 0, h), 0);
-    const key = `miragift-mix-v1:${name}:${buf.duration.toFixed(1)}${found.packets.length ? `:${id.toString(36)}` : ''}`;
-    const note = own === rate ? '元のレートのまま' : own ? `元は ${own} Hz。信号を入れるため変換` : '元のレートを判別できないため 48000 Hz で処理';
-    const info = `${name}　${clock(buf.duration)}　${rate} Hz（${note}）　${channels === 1 ? 'モノラル' : 'ステレオ'}${buf.numberOfChannels > 2 ? '（先頭2chのみ使用）' : ''}`;
-    return { name, source, key, rate, duration: buf.duration, channels, peaks, mixer, found, info };
-  }
-
-  /** A song without audio, for making signals first and adding the music later. */
-  function silence(name, seconds) {
-    const rate = 48000, duration = Math.max(MIN_SILENCE, Math.min(MAX_SILENCE, Math.ceil(seconds) || 0)), length = duration * rate;
-    const mixer = new MusicMixer(rate);
-    mixer.add_channel(new Float32Array(length));
+    const signals = found.packets.length ? `:${id.toString(36)}` : '';
+    const name = joined ? joinedName(parts) : parts[0].name;
+    const first = own.get(parts[0]), sound = channels === 1 ? 'モノラル' : 'ステレオ';
+    let key, info;
+    if (joined) {
+      key = `miragift-mix-v1:joined:${parts.map((p, i) => `${p.name}:${((at[i + 1] - at[i]) / rate).toFixed(1)}`).join('|')}${signals}`;
+      const converted = [...own.values()].filter((r) => r !== rate).length;
+      info = own.size ? `${rate} Hz${converted ? `（${converted} 曲はレートをそろえるため変換）` : '（元のレートのまま）'}　${sound}` : '音源なし（信号だけ）';
+    } else if (own.size) {
+      key = audioKey(name, duration) + signals;
+      const note = first === rate ? '元のレートのまま' : first ? `元は ${first} Hz。信号を入れるため変換` : '元のレートを判別できないため 48000 Hz で処理';
+      info = `${rate} Hz（${note}）　${sound}${decoded.get(parts[0]).numberOfChannels > 2 ? '（先頭2chのみ使用）' : ''}`;
+    } else {
+      key = `miragift-mix-v1:signals:${name}`;
+      info = '音源なし（信号だけ）';
+    }
     return {
-      name, source: null, key: `miragift-mix-v1:signals:${name}`, rate, duration, channels: 1, mixer,
-      peaks: new Float32Array(Math.ceil(length / PEAK_BLOCK)), found: { packets: [], unreadable: 0, tone_offset_db: 0 },
-      info: `${name}　${clock(duration)}　音源なし（信号だけ）`,
+      name, base: joined ? name : stem(name), parts, sources, starts: at.map((n) => n / rate), hasAudio: own.size > 0,
+      key, rate, duration, channels, peaks, mixer, found, info: `${name}　${clock(duration)}　${info}`,
     };
   }
 
@@ -121,7 +161,8 @@ export function setupMixer(table) {
   }
 
   /**
-   * Replaces the song. `make` returns the new one; `edit` (as in a project file) goes with it.
+   * Replaces the song. `make` returns the new one; `edit` (as in a project file) goes with it, or is
+   * a function returning the `state` to use as it is.
    * Returns where the edits came from, or null when loading failed or was overtaken.
    */
   async function open(make, edit) {
@@ -144,17 +185,18 @@ export function setupMixer(table) {
     if (my !== loadToken) { next.mixer.free(); return null; }
     use(next);
     $('#load-msg').textContent = '';
-    $('#audio-label').textContent = song.source ? '音源を差し替える（指令はそのまま）' : '音源を入れる（指令はそのまま）';
+    $('#audio-label').textContent = `${song.parts.length > 1 ? '全体を1つの音源に差し替える' : song.hasAudio ? '音源を差し替える' : '音源を入れる'}（指令はそのまま）`;
     $('#mix-reimport').hidden = !song.found.packets.length;
     merge.reset();
     merged = null;
-    const from = restore(edit);
+    let from = 'edit';
+    if (typeof edit === 'function') apply(edit()); else from = restore(edit);
     $('#mix-body').hidden = false;
     changed(false);
     if (from !== 'browser') store();
     const n = song.found.packets.length, lines = [];
     if (from === 'browser') lines.push(line('このブラウザに残っていた編集内容を開きました'));
-    if (n) {
+    if (n && from !== 'edit') {
       lines.push(line(from === 'signals'
         ? `音源に入っていた信号 ${n} 個を、${cues.length} 件の指令として読み込みました`
         : `音源に信号が ${n} 個入っていましたが、指令には使っていません`),
@@ -174,24 +216,26 @@ export function setupMixer(table) {
     });
   };
 
+  const projectParts = ({ parts }) => (parts.length === 1 && !parts[0].source ? [blank(parts[0].name, parts[0].duration ?? DEFAULT_SILENCE)] : parts);
+
   picked('#mix-file', async (file) => {
     if (await isProject(file)) {
       const p = await unpackProject(file);
-      await open(async () => (p.audio ? readAudio(p.name, p.audio) : silence(p.name, p.edit.duration ?? DEFAULT_SILENCE)), p.edit);
+      await open(() => build(projectParts(p)), p.edit);
     } else if (isMidi(await file.slice(0, 32).arrayBuffer())) {
       const { duration } = parseMidi(await file.arrayBuffer());
-      const from = await open(async () => silence(stem(file.name), duration + 2));
+      const from = await open(() => build([blank(stem(file.name), duration + 2)]));
       if (!from || !(await merge.open(file))) return;
       // Edits kept from last time are not overwritten without being asked.
       const text = from === 'browser' ? 'このブラウザに残っていた編集内容を開きました。MIDI から入れ直すには、下の「この内容を入れる」を押してください'
-        : `MIDI を読み込みました：${merge.merge()}。光らせるトラックは下で選べます`;
+        : `MIDI を読み込みました：${await merge.merge()}。光らせるトラックは下で選べます`;
       $('#mix-info').textContent = `${song.info}　${text}`;
-    } else await open(() => readAudio(file.name, file));
+    } else await open(() => build([{ name: file.name, source: file }]));
   });
 
   picked('#audio-file', async (file) => {
     if ((await isProject(file)) || isMidi(await file.slice(0, 32).arrayBuffer())) throw new Error('ここでは MP3 や WAV などの音源を選んでください');
-    if (await open(() => readAudio(file.name, file), toProject(state())) === 'project') {
+    if (await open(() => build([{ name: file.name, source: file }]), whole()) === 'project') {
       const out = cues.filter((c) => c.t > song.duration).length;
       say(line('いまの指令に音源を合わせました。位置がずれるときは「細かい設定」の「指令を全部ずらす」で合わせてください'),
         ...(out ? [line(`${out} 件の指令は、曲の長さを超えています（一覧の赤い行）`, 'warn')] : []));
@@ -202,9 +246,122 @@ export function setupMixer(table) {
     e.preventDefault();
     const seconds = parseFloat($('#new-length').value) || DEFAULT_SILENCE;
     // Without audio, a new length keeps the work.
-    const keep = song && !song.source;
-    open(async () => silence(keep ? song.name : '信号', seconds), keep ? toProject(state()) : undefined);
+    const keep = song && !song.hasAudio && song.parts.length === 1;
+    open(() => build([blank(keep ? song.name : '信号', seconds)]), keep ? toProject(state()) : undefined);
   });
+
+  // ---- joining and repeating songs -----------------------------------------------------------
+  // All of these rebuild the song from groups `{ parts, cues, bars }`: `cues` count from the start of
+  // the group (null = whatever is known about the file), `bars` maps its parts to their bar settings.
+  const round = (t) => Math.round(t * 1000) / 1000;
+
+  /** The song as one group per part. */
+  function groups() {
+    return song.parts.map((p, i) => {
+      const from = i ? song.starts[i] : -Infinity, to = i + 1 < song.parts.length ? song.starts[i + 1] : Infinity;
+      const mine = cues.filter((c) => c.t >= from - 1e-6 && c.t < to - 1e-6);
+      return { parts: [p], cues: mine.map((c) => ({ ...c, t: c.t - song.starts[i] })), bars: new Map([[p, bars.of(p)]]) };
+    });
+  }
+  const pause = (id) => {
+    const duration = Math.min(600, parseFloat($(id).value) || 0);
+    return duration >= 0.01 ? [{ parts: [{ name: '無音', source: null, duration, gap: true }], cues: [], bars: new Map() }] : [];
+  };
+
+  /** Edits for a file that came without any: its own signals, what this browser remembers, or off. */
+  function knownEdits(part, from, to) {
+    const packets = song.found.packets.filter((p) => p.start >= from - 0.01 && p.start < to);
+    if (packets.length) return { cues: cuesFromPackets(packets, packet_sec()).cues.map((c) => ({ ...c, t: c.t - from })) };
+    let kept = null;
+    try { kept = JSON.parse(localStorage.getItem(audioKey(part.name, to - from))); } catch (_) {}
+    return kept ? { cues: usable(kept.cues), bars: kept.bars } : { cues: startOff([]) };
+  }
+
+  /** Returns whether it worked; tells the outcome in the joining panel. */
+  async function rebuild(list, text) {
+    const s = state(), info = $('#join-info');
+    info.textContent = '曲を組み立てています…';
+    const done = await open(() => build(list.flatMap((g) => g.parts)), () => {
+      const all = [], settings = new Map();
+      let i = 0;
+      for (const g of list) {
+        const from = song.starts[i], to = song.starts[i += g.parts.length];
+        const e = g.cues ? g : knownEdits(g.parts[0], from, to);
+        for (const c of e.cues) if (c.t <= to - from + 1e-6) all.push({ t: round(from + c.t), code: c.code });
+        for (const p of g.parts) if (!settings.has(p)) settings.set(p, g.cues ? g.bars.get(p) : e.bars);
+      }
+      const b = song.sources.map((p) => settings.get(p) ?? null);
+      return { ...s, cues: all, bars: b.length > 1 ? { mode: s.bars.mode, sources: b } : { ...b[0], mode: s.bars.mode } };
+    });
+    info.textContent = done ? text : $('#load-msg').textContent;
+    return !!done;
+  }
+
+  $('#join-file').addEventListener('click', (e) => { e.target.value = ''; });
+  $('#join-file').addEventListener('change', async (e) => {
+    const files = [...e.target.files], base = song;
+    if (!files.length) return;
+    $('#join-info').textContent = '読み込み中…';
+    try {
+      const added = [];
+      for (const file of files) {
+        added.push(...pause('#join-gap'));
+        if (await isProject(file)) {
+          const p = await unpackProject(file), s = fromProject(p.edit), parts = projectParts(p), all = [...new Set(parts)];
+          added.push({ parts, cues: usable(s.cues), bars: new Map(all.map((x, i) => [x, all.length > 1 ? s.bars?.sources?.[i] : s.bars])) });
+        } else if (isMidi(await file.slice(0, 32).arrayBuffer())) {
+          throw new Error(`${file.name} は MIDI です。先に「ファイルを開く」で開いてプロジェクトに保存し、それをつなげてください`);
+        } else added.push({ parts: [{ name: file.name, source: file }], cues: null });
+      }
+      if (song !== base) return; // another song was opened meanwhile
+      await rebuild([...groups(), ...added], `${files.length} 曲をうしろにつなげました`);
+    } catch (err) {
+      $('#join-info').textContent = `つなげられませんでした: ${err.message || err}`;
+    }
+  });
+
+  $('#repeat-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const times = Math.round(parseFloat($('#repeat-times').value)), which = $('#repeat-what').value, light = $('#repeat-light').value;
+    if (!song || !(times >= 2 && times <= 50)) { $('#join-info').textContent = '回数は 2〜50 で指定してください'; return; }
+    const list = groups(), at = which === 'all' ? 0 : Number(which), unit = which === 'all' ? list : [list[at]];
+    const gap = pause('#repeat-gap');
+    const seconds = song.starts[at + unit.length] - song.starts[at] + (gap[0]?.parts[0].duration ?? 0);
+    if (song.duration + seconds * (times - 1) > MAX_JOINED) { $('#join-info').textContent = tooLong().message; return; }
+    const again = unit.map((g, i) => ({ ...g, cues: light === 'same' ? g.cues : light === 'off' && !i ? startOff([]) : [] }));
+    const copies = Array.from({ length: times - 1 }, () => [...gap, ...again]).flat();
+    list.splice(at + unit.length, 0, ...copies);
+    rebuild(list, `合計 ${times} 回にしました（2 回目以降のライト：${$('#repeat-light').selectedOptions[0].textContent}）`);
+  });
+
+  /** The parts of the song, to look at, reorder and remove. */
+  function renderParts() {
+    const button = (text, title, f, off) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = text; b.title = title; b.setAttribute('aria-label', title); b.disabled = off;
+      b.addEventListener('click', f);
+      return b;
+    };
+    const { parts, starts } = song, only = parts.length === 1;
+    $('#join-list').replaceChildren(...parts.map((p, i) => {
+      const li = document.createElement('li'), name = document.createElement('span');
+      name.textContent = `${p.name}（開始 ${clock(starts[i])}、長さ ${clock(starts[i + 1] - starts[i])}）`;
+      const swap = (d) => () => {
+        const list = groups();
+        [list[i], list[i + d]] = [list[i + d], list[i]];
+        rebuild(list, '順番を入れ替えました（指令も一緒に動きます）');
+      };
+      li.append(name, button('移動', `${p.name} の先頭へ移動`, () => player.seek(starts[i])),
+        button('↑', `${p.name} を前へ`, swap(-1), i === 0), button('↓', `${p.name} をうしろへ`, swap(1), i === parts.length - 1),
+        button('×', `${p.name} を外す`, () => {
+          if (confirm(`「${p.name}」と、そこに置いた指令を外しますか？`)) rebuild(groups().filter((_, k) => k !== i), '外しました');
+        }, only));
+      return li;
+    }));
+    const option = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; return o; };
+    $('#repeat-what').replaceChildren(option('all', '全体'), ...(only ? [] : parts.map((p, i) => option(i, `${i + 1}. ${p.name}`))));
+    $('#join-note').hidden = only;
+  }
 
   // ---- merging signal data -------------------------------------------------------------------
   const merge = setupMerge({
@@ -217,27 +374,39 @@ export function setupMixer(table) {
       }
       const info = $('#mix-info').textContent;
       try {
-        const { mixer, found } = await readAudio(file.name, file);
+        const { mixer, found } = await build([{ name: file.name, source: file }]);
         mixer.free();
         if (!found.packets.length) throw new Error('この音源には信号が入っていません');
         const { cues: c, repeat } = cuesFromPackets(found.packets, packet_sec());
         return { cues: c, bars: null, mix: { repeat, latency: 0, offset: Math.round(found.tone_offset_db) } };
       } finally { $('#mix-info').textContent = info; }
     },
-    apply(d, { shift, replace, tempo }) {
+    async apply(d, { shift, replace, tempo }) {
       player.stop();
       const moved = d.cues.map((c) => ({ t: Math.round((c.t + shift) * 1000) / 1000, code: c.code }));
       const end = Math.max(0, ...moved.map((c) => c.t));
-      if (!song.source && end > song.duration) use(silence(song.name, end + 2)); // nothing fixes the length yet
+      if (!song.hasAudio && song.parts.length === 1 && end > song.duration) {
+        const s = state(), old = song, next = await build([blank(song.name, end + 2)]); // nothing fixes the length yet
+        if (song !== old) { next.mixer.free(); throw new Error('ほかの曲が開かれました'); }
+        use(next);
+        apply(s);
+      }
       const fits = moved.filter((c) => c.t >= 0 && c.t <= song.duration);
       const known = new Set(replace ? [] : cues.map((c) => `${c.t}:${c.code}`));
       const fresh = fits.filter((c) => { const k = `${c.t}:${c.code}`; return !known.has(k) && known.add(k); });
       const s = state();
+      let grid = s.bars;
+      if (tempo && d.bars) {
+        // The tempo belongs to the song in which the signals start.
+        const part = Math.max(0, song.starts.slice(0, -1).findLastIndex((t) => t <= shift + 1e-6));
+        const own = { ...d.bars, offset: round((d.bars.offset ?? 0) + shift - song.starts[part]) };
+        grid = s.bars.sources ? { ...s.bars, sources: s.bars.sources.map((b, i) => (song.sources[i] === song.parts[part] ? own : b)) } : { ...own, mode: s.bars.mode };
+      }
       apply({
         ...s,
         ...(replace && d.mix ? { offset: d.mix.offset, repeat: d.mix.repeat, latency: d.mix.latency } : {}),
         cues: replace ? (d.midi ? startOff(fresh) : fresh) : [...cues, ...fresh],
-        bars: tempo && d.bars ? { ...d.bars, offset: Math.round(((d.bars.offset ?? 0) + shift) * 1000) / 1000, mode: s.bars.mode } : s.bars,
+        bars: grid,
       });
       changed();
       merged = JSON.stringify(cues);
@@ -261,8 +430,10 @@ export function setupMixer(table) {
     cues: s.cues.map((c) => ({ time: c.t, code: c.code })),
     mix: { toneOffsetDb: s.offset, repeat: s.repeat, latencySec: s.latency, wavBits: s.bits },
     bars: s.bars,
-    ...(song.source ? {} : { duration: song.duration }),
+    ...(song.hasAudio || song.parts.length > 1 ? {} : { duration: song.duration }),
   });
+  /** The edits, for use with one audio file in place of all parts. */
+  const whole = () => { const s = state(); return toProject({ ...s, bars: s.bars.sources ? { mode: s.bars.mode } : s.bars }); };
   const fromProject = (p) => ({
     cues: (p.cues ?? []).map((c) => ({ t: c.time, code: c.code })),
     offset: p.mix?.toneOffsetDb, repeat: p.mix?.repeat, latency: p.mix?.latencySec, bits: p.mix?.wavBits, bars: p.bars,
@@ -273,7 +444,7 @@ export function setupMixer(table) {
   // gives way (in `changed`) to any command too close to send both.
   const START = Math.ceil(packet_sec() * 100) / 100;
   const startOff = (list) => [{ t: START, code: OFF_CODE }, ...list];
-  const isStartOff = (c) => c?.t === START && c.code === OFF_CODE;
+  const isStartOff = (c, from = 0) => Math.abs(c.t - from - START) < 0.002 && c.code === OFF_CODE;
 
   function apply(s) {
     cues = usable(s.cues);
@@ -282,6 +453,7 @@ export function setupMixer(table) {
     $('#mix-latency').value = Math.round((s.latency ?? 0) * 1e6) / 1000;
     $('#mix-bits').value = s.bits === 16 ? '16' : '24';
     bars.load(song, s.bars);
+    renderParts();
   }
   function applyFound() {
     const { cues: c, repeat } = cuesFromPackets(song.found.packets, packet_sec());
@@ -302,6 +474,7 @@ export function setupMixer(table) {
     }
     if (kept) { apply(kept); return 'browser'; }
     bars.load(song, null);
+    renderParts();
     cues = startOff([]);
     if (!song.found.packets.length) return 'none';
     applyFound();
@@ -317,8 +490,10 @@ export function setupMixer(table) {
   // ---- cues ----------------------------------------------------------------------------------
   function changed(save = true) {
     cues.sort((a, b) => a.t - b.t);
-    const start = cues.findIndex(isStartOff);
-    if (start >= 0 && cues.some((c, i) => i !== start && c.t - START < MIN_PERIOD)) cues.splice(start, 1);
+    for (const from of song.starts.slice(0, -1)) {
+      const start = cues.findIndex((c) => isStartOff(c, from));
+      if (start >= 0 && cues.some((c, i) => i !== start && c.t >= from && c.t - from - START < MIN_PERIOD)) cues.splice(start, 1);
+    }
     report = null;
     const o = opts();
     plan = JSON.parse(plan_json(Float64Array.from(cues, (c) => c.t), song.duration, o.repeat, o.latency));
@@ -429,8 +604,8 @@ export function setupMixer(table) {
     if (!song || !by || !cues.length) return;
     if (cues.some((c) => c.t + by < 0)) { say(line('曲の先頭より前に出る指令があるため、ずらせません', 'warn')); return; }
     player.stop();
-    const s = state(), at = (t) => Math.round((t + by) * 1000) / 1000;
-    apply({ ...s, cues: cues.map((c) => ({ ...c, t: at(c.t) })), bars: { ...s.bars, offset: at(s.bars.offset) } });
+    const s = state(), at = (t) => round(t + by), moved = (b) => ({ ...b, offset: at(b.offset) });
+    apply({ ...s, cues: cues.map((c) => ({ ...c, t: at(c.t) })), bars: s.bars.sources ? { ...s.bars, sources: s.bars.sources.map(moved) } : moved(s.bars) });
     changed();
     say(line(`指令と小節の位置を ${by} 秒ずらしました`));
   });
@@ -448,11 +623,11 @@ export function setupMixer(table) {
     if (!r.packets.length) out.push(line('送る信号がありません。波形の位置を選んで色を追加してください。', 'warn'));
     else {
       out.push(line(`信号 ${r.packets.length} 個（すべて先頭に 18.5 kHz の同期音つき）。合成後の音を読み直し、${r.packets.length - bad.length} 個を正しく確認`));
-      out.push(line(song.source ? `音楽 ${r.music_db} dBFS、信号 ${r.tone_db} dBFS（どちらも RMS）` : `信号 ${r.tone_db} dBFS（RMS）。音源がないので、信号だけの音になります`));
-      if (song.source) out.push(line(cleared ? `${cleared} 個の前後だけ、音楽の 18.25〜19.75 kHz を取り除きました（信号と重なるため）` : '音楽の高音域は削っていません'));
+      out.push(line(song.hasAudio ? `音楽 ${r.music_db} dBFS、信号 ${r.tone_db} dBFS（どちらも RMS）` : `信号 ${r.tone_db} dBFS（RMS）。音源がないので、信号だけの音になります`));
+      if (song.hasAudio) out.push(line(cleared ? `${cleared} 個の前後だけ、音楽の 18.25〜19.75 kHz を取り除きました（信号と重なるため）` : '音楽の高音域は削っていません'));
       if (bad.length) out.push(line(`読み取れなかった信号: ${bad.map((p) => clock(p.start)).join('、')}。「信号の強さ」を上げてください`, 'warn'));
     }
-    if (song.source) out.push(line(r.gain_db < 0 ? `音割れを防ぐため、曲全体を一律 ${r.gain_db} dB 下げました（圧縮はしていません）` : '音量は変えていません'));
+    if (song.hasAudio) out.push(line(r.gain_db < 0 ? `音割れを防ぐため、曲全体を一律 ${r.gain_db} dB 下げました（圧縮はしていません）` : '音量は変えていません'));
     if (r.dropped.length) out.push(line(`${r.dropped.length} 個の指令は送れません（一覧の赤い行）`, 'warn'));
     say(...out);
     return report;
@@ -471,21 +646,22 @@ export function setupMixer(table) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
-  const stem = (name) => name.replace(/\.[^.]+$/, '').replace(/-miragift$/, '');
-
   $('#mix-bits').addEventListener('change', store);
   $('#mix-project').addEventListener('click', guarded($('#mix-project'), async () => {
     const s = song;
-    download(await packProject(s.name, s.source, toProject(state())), `${stem(s.name)}.miragift`);
+    download(await packProject(s.name, s.parts, toProject(state())), `${s.base}.miragift`);
   }));
   $('#mix-signals').addEventListener('click', guarded($('#mix-signals'), async () => {
     const s = song;
-    download(await packProject(stem(s.name), null, { ...toProject(state()), duration: s.duration }), `${stem(s.name)}${s.source ? '-信号' : ''}.miragift`);
+    // The same parts, silent; equal parts stay equal.
+    const silent = new Map(s.sources.map((p) => { const i = s.parts.indexOf(p); return [p, { ...p, source: null, duration: s.starts[i + 1] - s.starts[i] }]; }));
+    const edit = { ...toProject(state()), ...(s.parts.length === 1 ? { duration: s.duration } : {}) };
+    download(await packProject(s.base, s.parts.map((p) => silent.get(p)), edit), `${s.base}${s.hasAudio ? '-信号' : ''}.miragift`);
   }));
   $('#mix-save').addEventListener('click', guarded($('#mix-save'), async () => {
     const s = song;
     await ensureRendered();
-    download(new Blob([s.mixer.wav(parseInt($('#mix-bits').value, 10))], { type: 'audio/wav' }), `${stem(s.name)}-miragift.wav`);
+    download(new Blob([s.mixer.wav(parseInt($('#mix-bits').value, 10))], { type: 'audio/wav' }), `${s.base}-miragift.wav`);
   }));
 
   // ---- playback ------------------------------------------------------------------------------
@@ -553,6 +729,9 @@ export function setupMixer(table) {
       for (const s of heads) if (s >= a && s <= a + w) g.fillRect(x(s), 26, 1, H - 42);
       g.globalAlpha = 1;
     }
+    // Where one song ends and the next begins.
+    g.fillStyle = css.getPropertyValue('--fg');
+    for (const s of song.starts.slice(1, -1)) if (s >= a && s <= a + w) g.fillRect(x(s) - 1, 0, 2, H);
     // Packets on the air (bottom), colour changes (top).
     g.fillStyle = css.getPropertyValue('--accent');
     for (const p of plan.packets) { g.globalAlpha = p.repeat ? 0.45 : 1; g.fillRect(x(p.start), H - 14, Math.max(1.5, (packet_sec() / w) * W), 8); }

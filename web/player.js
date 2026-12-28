@@ -34,14 +34,15 @@ export function headerRate(bytes) {
   return null;
 }
 
-/** Decode at the file's own rate, so nothing is resampled. */
-export async function decodeAudio(bytes) {
-  const own = headerRate(bytes);
-  // 19.5 kHz needs at least 44.1 kHz; only then (or if unknown) does the browser convert.
-  const rate = own >= 44100 ? own : 48000;
+/** Rate to work at for a file whose own rate is `own`. 19.5 kHz needs at least 44.1 kHz; only
+ *  below that (or if unknown) does the browser have to convert. */
+export const workRate = (own) => (own >= 44100 ? own : 48000);
+
+/** Decode at `rate`. At the file's own rate nothing is resampled. */
+export async function decodeAudio(bytes, rate) {
   const m4a = bytes.byteLength > 8 && new DataView(bytes).getUint32(4) === 0x66747970; // 'ftyp'
   try {
-    return { own, rate, buf: await new OfflineAudioContext(1, 1, rate).decodeAudioData(bytes) };
+    return await new OfflineAudioContext(1, 1, rate).decodeAudioData(bytes);
   } catch (_) {
     throw new Error(m4a
       ? 'このブラウザが対応していない形式です。ボイスメモのロスレス録音 (m4a) は Safari で開くか、WAV に変換してください'
