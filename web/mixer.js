@@ -314,6 +314,16 @@ export function setupMixer(table) {
     changed();
   });
 
+  const palette = [...new Set(table.named.map((n) => n.code))];
+  function colorButton(code, onClick) {
+    const b = document.createElement('button'), name = document.createElement('span');
+    b.type = 'button'; b.className = 'cmd';
+    name.className = 'name'; name.textContent = label(code);
+    b.append(swatch(byCode.get(code).colors), name);
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
   // ---- cues ----------------------------------------------------------------------------------
   function changed(save = true) {
     cues.sort((a, b) => a.t - b.t);
@@ -345,13 +355,61 @@ export function setupMixer(table) {
     changed();
   }
 
+  // ---- changing colours, keeping the times ---------------------------------------------------
+  let picking = null; // the cue whose colour is being chosen
+  let scope = 'one';
+  let undo = null; // { before, after }: the last colour change (JSON of the commands)
+
+  function recolor(cue, code) {
+    const from = cue.code, before = JSON.stringify(cues), names = `${label(from)} → ${label(code)}`;
+    let n = 0;
+    for (const c of cues) {
+      if (scope === 'one' ? c === cue : c.code === from) { c.code = code; n++; }
+      else if (scope === 'swap' && c.code === code) { c.code = from; n++; }
+    }
+    picking = null;
+    changed();
+    undo = { before, after: JSON.stringify(cues) };
+    showUndo(`${scope === 'swap' ? names.replace('→', '⇄') : names}（${n} 件）${player.playing ? '。音に反映されるのは次の再生からです' : ''}`);
+  }
+  function showUndo(text) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = '元に戻す';
+    b.addEventListener('click', () => { cues = JSON.parse(undo.before); undo = null; changed(); });
+    $('#cue-msg').replaceChildren(`${text} `, b);
+  }
+
+  /** The row below a cue in which its new colour is chosen. */
+  function picker(cue) {
+    const tr = document.createElement('tr'), td = document.createElement('td'), same = cues.filter((c) => c.code === cue.code).length;
+    tr.className = 'picker'; td.colSpan = 4;
+    const how = document.createElement('div');
+    how.className = 'ctl';
+    for (const [value, text] of [['one', 'この1件だけ'], ['all', `同じ色を全部（${same} 件）`], ['swap', '選ぶ色と全部入れ替える']]) {
+      const l = document.createElement('label'), r = document.createElement('input');
+      r.type = 'radio'; r.name = 'recolor'; r.value = value; r.checked = scope === value;
+      r.addEventListener('change', () => { scope = value; });
+      l.append(r, ` ${text}`);
+      how.append(l);
+    }
+    const grid = document.createElement('div');
+    grid.className = 'grid small';
+    const used = [...new Set(cues.map((c) => c.code))].filter((c) => !palette.includes(c));
+    grid.append(...[...palette, ...used].filter((c) => c !== cue.code).map((c) => colorButton(c, () => recolor(cue, c))));
+    td.append(how, grid);
+    tr.append(td);
+    return tr;
+  }
+
   function renderCues() {
+    if (!cues.includes(picking)) picking = null;
+    if (undo?.after !== JSON.stringify(cues)) { undo = null; $('#cue-msg').replaceChildren(); }
     const problem = (i) => {
       if (plan.dropped.includes(i)) return '送れません：前の指令から1.08秒以上あけるか、曲の範囲内に置いてください';
       if (plan.late.includes(i) && !isStartOff(cues[i])) return '曲の先頭に近いため、指定より遅れて光ります';
       return '';
     };
-    $('#mix-cues').replaceChildren(...cues.map((c, i) => {
+    $('#mix-cues').replaceChildren(...cues.flatMap((c, i) => {
       const tr = document.createElement('tr');
       const td = (...n) => { const x = document.createElement('td'); x.append(...n); tr.append(x); };
       const k = byCode.get(c.code);
@@ -365,23 +423,20 @@ export function setupMixer(table) {
       });
       const btn = (text, title, f) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.title = title; b.setAttribute('aria-label', title); b.addEventListener('click', f); return b; };
       td(time, ' 秒');
-      td(swatch(k.colors, k.bpm));
+      const color = btn('', `${label(c.code)} の色を変える`, () => { picking = picking === c ? null : c; renderCues(); });
+      color.className = 'recolor';
+      color.append(swatch(k.colors), '▾');
+      color.setAttribute('aria-expanded', String(picking === c));
+      td(color);
       const msg = problem(i);
       td(`${label(c.code)} ${c.code}${msg ? `　${msg}` : ''}`);
       td(btn('移動', 'この1.5秒前へ移動', () => player.seek(c.t - 1.5)), btn('×', 'この指令を消す', () => { cues.splice(cues.indexOf(c), 1); changed(); }));
       tr.classList.toggle('bad', !!msg);
-      return tr;
+      return picking === c ? [tr, picker(c)] : [tr];
     }));
   }
 
-  for (const n of table.named.filter((x, i, a) => a.findIndex((y) => y.code === x.code) === i)) {
-    const b = document.createElement('button');
-    b.type = 'button'; b.className = 'cmd';
-    const name = document.createElement('span'); name.className = 'name'; name.textContent = n.name;
-    b.append(swatch(n.colors, n.bpm), name);
-    b.addEventListener('click', () => add(n.code));
-    $('#mix-palette').append(b);
-  }
+  $('#mix-palette').append(...palette.map((code) => colorButton(code, () => add(code))));
   $('#mix-code-form').addEventListener('submit', (e) => {
     e.preventDefault();
     try { add(normalize($('#mix-code').value)); } catch (err) { say(line(String(err.message || err), 'warn')); }

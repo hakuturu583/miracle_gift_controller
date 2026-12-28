@@ -67,11 +67,12 @@
       </details>
 
       <h2>色を置く</h2>
-      <p class="note">光らせたい位置で色を押します。再生中でも押せます。</p>
+      <p class="note">光らせたい位置で色を押します。再生中でも押せます。置いたあとに色だけ変えるときは、下の一覧の色を押します。</p>
       <div class="grid small" id="mix-palette"></div>
       <details><summary>コードを直接指定して追加</summary>
         <form id="mix-code-form"><input id="mix-code" inputmode="numeric" maxlength="7" placeholder="例: 3234321" autocomplete="off" aria-label="7桁コード"><button type="submit">この位置に追加</button></form>
       </details>
+      <div id="cue-msg" aria-live="polite"></div>
       <div class="mix-list"><table class="list-table"><tbody id="mix-cues"></tbody></table></div>
       <div class="ctl">
         <button type="button" id="mix-clear">指令をすべて消す</button>

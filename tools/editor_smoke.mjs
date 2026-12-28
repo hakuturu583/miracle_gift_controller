@@ -103,6 +103,36 @@ assert.equal(await bar(page), 6);
 await page.click('#bar-play');
 console.log('bar preview ok');
 
+// Colours change, times stay: one command, all of a colour, and two colours swapped.
+{
+  const p = await open(), names = async () => (await cues(p)).map((c) => c[1].split(' ')[0]);
+  await load(p, songPath);
+  for (const [t, name] of [[3, 'red'], [6, 'blue'], [9, 'red'], [12, 'green']]) {
+    await p.$eval('#mix-seek', (e, v) => { e.value = v; e.dispatchEvent(new Event('input')); }, t);
+    await p.locator('#mix-palette').getByRole('button', { name, exact: true }).click();
+  }
+  const times = (await cues(p)).map((c) => c[0]);
+  const pick = async (row, how, name) => {
+    await p.locator('#mix-cues .recolor').nth(row).click();
+    await p.check(`#mix-cues input[value=${how}]`);
+    if (process.argv[2] && how === 'swap') await p.locator('.mix-list').screenshot({ path: process.argv[2].replace('.png', '-colors.png') });
+    await p.locator('#mix-cues .picker').getByRole('button', { name, exact: true }).click();
+    assert.equal(await p.locator('#mix-cues .picker').count(), 0);
+  };
+  await pick(1, 'swap', 'blue');
+  assert.deepEqual(await names(), ['off', 'blue', 'red', 'blue', 'green']);
+  await pick(1, 'all', 'green');
+  assert.deepEqual(await names(), ['off', 'green', 'red', 'green', 'green']);
+  await p.click('#cue-msg button');
+  assert.deepEqual(await names(), ['off', 'blue', 'red', 'blue', 'green']);
+  await pick(3, 'one', 'pink');
+  assert.deepEqual(await names(), ['off', 'blue', 'red', 'pink', 'green']);
+  assert.deepEqual((await cues(p)).map((c) => c[0]), times);
+  await p.click('#mix-clear'); // another edit: nothing left to undo
+  assert.equal(await p.locator('#cue-msg button').count(), 0);
+  console.log('recolour ok');
+}
+
 // A project holds the original file bit for bit and restores every edit in another browser.
 await page.fill('#mix-latency', '120');
 await page.fill('#bar-offset', '0.5');
