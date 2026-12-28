@@ -20,8 +20,9 @@
 
   <section class="panel" id="mix">
     <h2>音源に光らせる信号を埋め込む</h2>
-    <p class="note">MP3 などの音源に制御信号（同期音＋7音）を重ね、WAV で保存します。音源はこの端末の中だけで処理し、どこにも送信しません。</p>
-    <input type="file" id="mix-file" accept="audio/*,.mp3,.wav,.m4a,.flac" aria-label="音源ファイル">
+    <p class="note">MP3 などの音源に制御信号（同期音＋7音）を重ね、WAV で保存します。信号がすでに入っている WAV を選ぶと、その信号を読み取って編集できます。保存したプロジェクト（.miragift）もここで開きます。音源はこの端末の中だけで処理し、どこにも送信しません。</p>
+    <!-- No "accept": iOS greys out .miragift files when one is given. -->
+    <input type="file" id="mix-file" aria-label="音源またはプロジェクトファイル">
     <div id="mix-info" class="note" aria-live="polite"></div>
     <div id="mix-body" hidden>
       <canvas id="mix-wave" aria-label="波形。押した位置へ移動します"></canvas>
@@ -37,6 +38,37 @@
       <details><summary>コードを直接指定して追加</summary>
         <form id="mix-code-form"><input id="mix-code" inputmode="numeric" maxlength="7" placeholder="例: 3234321" autocomplete="off" aria-label="7桁コード"><button type="submit">この位置に追加</button></form>
       </details>
+      <div id="bars">
+        <h3>小節ごとにプレビュー</h3>
+        <div class="settings">
+          <label>BPM <input type="number" id="bar-bpm" min="20" max="400" step="any" inputmode="decimal" placeholder="例: 128"></label>
+          <label>1小節の拍数 <input type="number" id="bar-beats" min="1" max="16" step="1" value="4"></label>
+          <label>1小節目の頭 (秒) <input type="number" id="bar-offset" min="0" step="0.01" value="0"></label>
+          <button type="button" id="bar-here">今の位置を1小節目の頭に</button>
+        </div>
+        <div id="bar-msg" class="note" aria-live="polite">BPM を入れると、小節ごとに区切って再生できます。</div>
+        <div id="bar-body" hidden>
+          <div class="light-stage">
+            <svg id="bar-light" class="light" viewBox="0 0 200 250" role="img" aria-label="ライト">
+              <rect x="91" y="150" width="18" height="92" rx="7" fill="#e9e4ec"/>
+              <rect x="84" y="150" width="32" height="14" rx="5" fill="#cfc6d4"/>
+              <path class="heart" d="M100 152C60 122 32 98 32 66 32 42 50 26 70 26c13 0 24 7 30 18 6-11 17-18 30-18 20 0 38 16 38 40 0 32-28 56-68 86z"/>
+            </svg>
+            <div id="bar-now"></div>
+            <div id="bar-dots" aria-hidden="true"></div>
+            <canvas id="bar-wave" aria-label="いまの小節。押した位置へ移動します"></canvas>
+          </div>
+          <div class="scan-ctl">
+            <button type="button" id="bar-prev">◀ 前の小節</button>
+            <button type="button" id="bar-play">▶ この小節を再生</button>
+            <button type="button" id="bar-next">次の小節 ▶</button>
+            <label>再生方法 <select id="bar-mode"><option value="loop">1小節を繰り返す</option><option value="once">1小節で止まる</option><option value="through">止めずに続ける</option></select></label>
+            <label>機種 <select id="bar-model"><option value="normal">通常</option><option value="strawberry">ストロベリー 🍓</option></select></label>
+          </div>
+          <div id="bar-list"></div>
+          <p class="note">画面の光り方は指令から計算した目安です。信号は光る約1秒前から鳴るため、実物のライトで確かめるときは「止めずに続ける」で、前の小節から再生してください。</p>
+        </div>
+      </div>
       <div class="mix-list"><table class="scan-table"><tbody id="mix-cues"></tbody></table></div>
       <div class="settings">
         <label>信号の強さ <input type="range" id="mix-offset" min="-10" max="15" step="1" value="0"> <output id="mix-offset-o"></output></label>
@@ -45,10 +77,13 @@
         <label>WAV 形式 <select id="mix-bits"><option value="24">24 bit（推奨）</option><option value="16">16 bit（互換性重視）</option></select></label>
       </div>
       <div class="scan-ctl">
+        <button type="button" id="mix-project">プロジェクトを保存</button>
         <button type="button" id="mix-save">WAVを書き出す</button>
         <button type="button" id="mix-sim">シミュレータで見る</button>
         <button type="button" id="mix-clear">指令をすべて消す</button>
+        <button type="button" id="mix-reimport" hidden>音源に入っていた指令に戻す</button>
       </div>
+      <p class="note">あとで編集を続けるときは「プロジェクトを保存」を使ってください。元の音源をそのまま入れるので、何度保存しても音質は変わりません。</p>
       <div id="mix-report" aria-live="polite"></div>
     </div>
   </section>
@@ -59,11 +94,11 @@
     <input type="file" id="sim-file" accept="audio/*,.wav,.mp3,.m4a,.flac" aria-label="シミュレータで見る音源">
     <div id="sim-info" class="note" aria-live="polite"></div>
     <div id="sim-body" hidden>
-      <div id="sim-stage">
-        <svg id="sim-light" viewBox="0 0 200 250" role="img" aria-label="ライト">
+      <div class="light-stage">
+        <svg id="sim-light" class="light" viewBox="0 0 200 250" role="img" aria-label="ライト">
           <rect x="91" y="150" width="18" height="92" rx="7" fill="#e9e4ec"/>
           <rect x="84" y="150" width="32" height="14" rx="5" fill="#cfc6d4"/>
-          <path id="sim-heart" d="M100 152C60 122 32 98 32 66 32 42 50 26 70 26c13 0 24 7 30 18 6-11 17-18 30-18 20 0 38 16 38 40 0 32-28 56-68 86z"/>
+          <path class="heart" d="M100 152C60 122 32 98 32 66 32 42 50 26 70 26c13 0 24 7 30 18 6-11 17-18 30-18 20 0 38 16 38 40 0 32-28 56-68 86z"/>
         </svg>
         <div id="sim-now"></div>
         <div id="sim-tones" aria-hidden="true"></div>

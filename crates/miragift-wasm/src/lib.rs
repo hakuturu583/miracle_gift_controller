@@ -174,8 +174,8 @@ fn indices_json(v: &[usize]) -> String {
     format!("[{}]", v.join(","))
 }
 
-/// Embeds packets into decoded music. Usage: `new`, `add_channel` per channel, then `render`
-/// as often as needed; `channel` and `wav` return the latest mix.
+/// Embeds packets into decoded music. Usage: `new`, `add_channel` per channel,
+/// optionally `lift_signals`, then `render` as often as needed; `channel` and `wav` return the latest mix.
 #[wasm_bindgen]
 pub struct MusicMixer {
     sample_rate: u32,
@@ -194,6 +194,23 @@ impl MusicMixer {
         self.loading.push(samples);
     }
 
+    /// Remove control packets the loaded audio already carries and return them:
+    /// `{unreadable, tone_offset_db, packets:[{start, code}]}`. Call once, before `render`.
+    pub fn lift_signals(&mut self) -> Result<String, JsError> {
+        let l = self.mixer()?.lift_signals();
+        let packets: Vec<String> = l
+            .packets
+            .iter()
+            .map(|p| format!("{{\"start\":{:.3},\"code\":\"{}\"}}", p.start, p.command))
+            .collect();
+        Ok(format!(
+            "{{\"unreadable\":{},\"tone_offset_db\":{:.1},\"packets\":[{}]}}",
+            l.unreadable,
+            l.tone_offset_db,
+            packets.join(",")
+        ))
+    }
+
     /// `times` are the moments the light should change (s); `codes` is comma-separated.
     /// Returns `{music_db, tone_db, gain_db, dropped, late, packets:[{start, code, cue, repeat,
     /// band_snr_db, band_removed, verified}]}`; `dropped`, `late` and `cue` index the input.
@@ -205,10 +222,6 @@ impl MusicMixer {
         repeat: u32,
         latency_sec: f64,
     ) -> Result<String, JsError> {
-        if self.inner.is_none() {
-            let ch = std::mem::take(&mut self.loading);
-            self.inner = Some(Mixer::new(self.sample_rate, ch).map_err(|e| JsError::new(&e))?);
-        }
         let commands: Vec<Command> =
             codes.split(',').filter(|c| !c.is_empty()).map(parse).collect::<Result<_, _>>()?;
         if commands.len() != times.len() {
@@ -248,6 +261,10 @@ impl MusicMixer {
     }
 
     fn mixer(&mut self) -> Result<&mut Mixer, JsError> {
-        self.inner.as_mut().ok_or_else(|| JsError::new("call render first"))
+        if self.inner.is_none() {
+            let ch = std::mem::take(&mut self.loading);
+            self.inner = Some(Mixer::new(self.sample_rate, ch).map_err(|e| JsError::new(&e))?);
+        }
+        Ok(self.inner.as_mut().unwrap())
     }
 }

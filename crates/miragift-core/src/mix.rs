@@ -7,7 +7,7 @@
 //! * Where the music itself is too strong inside the control band, only that band is removed, only
 //!   around that packet, with a linear-phase filter and short crossfades.
 
-use crate::decoder::Event;
+use crate::decoder::{DecodedPacket, Event};
 use crate::synth::{packet_schedule, render_tone};
 use crate::{Command, Decoder, DecoderConfig, PACKET_SEC, SLOT_SEC, TONES_HZ};
 use std::f64::consts::{PI, SQRT_2, TAU};
@@ -152,6 +152,17 @@ pub struct MixReport {
     pub late: Vec<usize>,
 }
 
+/// Control signal found in, and removed from, the loaded audio.
+#[derive(Clone, Debug)]
+pub struct LiftedSignals {
+    /// The readable packets, in order.
+    pub packets: Vec<DecodedPacket>,
+    /// Damaged packets that were removed as well.
+    pub unreadable: usize,
+    /// The [`MixConfig::tone_offset_db`] that reproduces the level the packets had.
+    pub tone_offset_db: f64,
+}
+
 /// Replacement samples for one packet's surroundings, per channel.
 struct Patch {
     at: usize,
@@ -189,11 +200,56 @@ impl Mixer {
         self.frames() as f64 / self.sample_rate as f64
     }
 
+    /// Take the control signal out of audio that already carries one, so that its commands can be
+    /// edited and embedded again. Only the control band around each packet is removed. Audio
+    /// without a readable packet is left untouched.
+    pub fn lift_signals(&mut self) -> LiftedSignals {
+        let sr = self.sample_rate as f64;
+        self.patches.clear();
+        self.gain = 1.0;
+        let (mut packets, damaged): (Vec<_>, Vec<_>) = self.decode_mix().into_iter().partition(|p| p.valid);
+        if packets.is_empty() {
+            return LiftedSignals { packets, unreadable: 0, tone_offset_db: 0.0 };
+        }
+        // The decoder cannot see an onset within half its 20 ms window, so it reports a packet at the
+        // very start of the track slightly late.
+        packets.iter_mut().filter(|p| p.start < 0.01).for_each(|p| p.start = 0.0);
+        let band = BandFilter::new(sr);
+        for p in packets.iter().chain(&damaged) {
+            let (at, end) = self.surroundings(p.start);
+            let in_band = band.extract(&self.channels, at, end);
+            for (c, b) in self.channels.iter_mut().zip(&in_band) {
+                let len = c.len();
+                for (i, v) in b.iter().enumerate() {
+                    c[at + i] -= removal_gain(i, at, end, len, sr) * v;
+                }
+            }
+        }
+        self.music_db = gated_rms_db(&self.channels, self.sample_rate);
+        let mut levels: Vec<f64> = packets.iter().map(|p| p.level_db).collect();
+        levels.sort_by(f64::total_cmp);
+        let tone_db = levels[levels.len() / 2] - db(2.0); // peak of a sine -> RMS
+        LiftedSignals { tone_offset_db: tone_db - self.reference_tone_db(), unreadable: damaged.len(), packets }
+    }
+
+    /// Tone RMS at an offset of 0 dB. Very quiet or silent tracks still get a usable signal.
+    fn reference_tone_db(&self) -> f64 {
+        self.music_db.max(-30.0) + MEASURED_TONE_REL_DB
+    }
+
+    /// Sample range that is treated for a packet starting at `start` seconds.
+    fn surroundings(&self, start: f64) -> (usize, usize) {
+        let sr = self.sample_rate as f64;
+        let at = ((start - PAD_SEC) * sr).round().max(0.0) as usize;
+        let end = ((start + PACKET_SEC + PAD_SEC) * sr).round() as usize;
+        (at.min(self.frames()), end.min(self.frames()))
+    }
+
     pub fn render(&mut self, cues: &[Cue], cfg: &MixConfig) -> MixReport {
         let sr = self.sample_rate as f64;
         let sched = schedule(cues, self.duration(), cfg);
-        // Very quiet or silent tracks still get a usable signal; very loud settings stay bounded.
-        let tone_db = (self.music_db.max(-30.0) + MEASURED_TONE_REL_DB + cfg.tone_offset_db).min(-9.0);
+        // Very loud settings stay bounded.
+        let tone_db = (self.reference_tone_db() + cfg.tone_offset_db).min(-9.0);
         let amp = 10f64.powf(tone_db / 20.0) * SQRT_2;
         let band = BandFilter::new(sr);
 
@@ -201,8 +257,7 @@ impl Mixer {
         self.gain = 1.0;
         let mut packets = Vec::with_capacity(sched.packets.len());
         for p in &sched.packets {
-            let at = (((p.start - PAD_SEC) * sr).round().max(0.0)) as usize;
-            let end = (((p.start + PACKET_SEC + PAD_SEC) * sr).round() as usize).min(self.frames());
+            let (at, end) = self.surroundings(p.start);
             let in_band = band.extract(&self.channels, at, end);
             let on = ((p.start * sr) as usize).saturating_sub(at);
             let off = (((p.start + PACKET_SEC) * sr) as usize).saturating_sub(at).min(end - at);
@@ -213,22 +268,16 @@ impl Mixer {
             for (t, dur, tone) in packet_schedule(p.command) {
                 render_tone(&mut tones, sr, p.start + t - at as f64 / sr, dur, TONES_HZ[tone], amp, RAMP_SEC);
             }
-            let fade = FADE_SEC * sr;
             let data = self
                 .channels
                 .iter()
                 .zip(&in_band)
                 .map(|(c, b)| {
-                    let n = end - at;
-                    (0..n)
+                    (0..end - at)
                         .map(|i| {
                             let mut v = c[at + i];
                             if band_removed {
-                                // At the very start or end of the track there is nothing to fade from.
-                                let l = if at == 0 { 1.0 } else { (i as f64 / fade).min(1.0) };
-                                let r = if end == c.len() { 1.0 } else { ((n - i) as f64 / fade).min(1.0) };
-                                let g = 0.5 - 0.5 * (PI * l.min(r)).cos();
-                                v -= g as f32 * b[i];
+                                v -= removal_gain(i, at, end, c.len(), sr) * b[i];
                             }
                             v + tones[i]
                         })
@@ -284,6 +333,15 @@ impl Mixer {
         if packets.is_empty() {
             return;
         }
+        for d in self.decode_mix() {
+            if let Some(p) = packets.iter_mut().find(|p| (p.packet.start - d.start).abs() < 0.05) {
+                p.verified |= d.valid && d.command == p.packet.command;
+            }
+        }
+    }
+
+    /// Every packet the decoder finds in the mix (all channels averaged).
+    fn decode_mix(&self) -> Vec<DecodedPacket> {
         let mut dec = Decoder::new(DecoderConfig { sample_rate: self.sample_rate, ..Default::default() });
         let mut mono = self.channel(0);
         for c in 1..self.channels.len() {
@@ -295,17 +353,14 @@ impl Mixer {
                 }
             });
         }
+        let scale = 1.0 / self.channels.len() as f32;
+        mono.iter_mut().for_each(|v| *v *= scale);
         let mut events = Vec::new();
         for chunk in mono.chunks(48_000) {
             events.extend(dec.push(chunk));
         }
         events.extend(dec.finish());
-        for e in events {
-            let Event::Packet(d) = e else { continue };
-            if let Some(p) = packets.iter_mut().find(|p| (p.packet.start - d.start).abs() < 0.05) {
-                p.verified |= d.valid && d.command == p.packet.command;
-            }
-        }
+        events.into_iter().filter_map(|e| if let Event::Packet(p) = e { Some(p) } else { None }).collect()
     }
 
     /// The finished mix as a PCM WAV file. 16 bit is TPDF-dithered, 24 bit is plainly rounded.
@@ -355,6 +410,15 @@ impl Mixer {
         }
         Ok(v)
     }
+}
+
+/// How much of the control band is removed at sample `i` of `at..end`: 1 with short crossfades,
+/// except at the very start or end of the track, where there is nothing to fade from.
+fn removal_gain(i: usize, at: usize, end: usize, len: usize, sr: f64) -> f32 {
+    let fade = FADE_SEC * sr;
+    let l = if at == 0 { 1.0 } else { (i as f64 / fade).min(1.0) };
+    let r = if end == len { 1.0 } else { ((end - at - i) as f64 / fade).min(1.0) };
+    (0.5 - 0.5 * (PI * l.min(r)).cos()) as f32
 }
 
 /// Highest mean power of any channel over any `block` samples inside `on..off`.
@@ -598,6 +662,41 @@ mod tests {
             }
         }
         assert!(mx.to_wav(8).is_err());
+    }
+
+    #[test]
+    fn embedded_signals_can_be_lifted_and_embedded_again() {
+        for sr in [44_100, 48_000] {
+            let m = music(sr, 9.0, 0.4, 0.0);
+            let cfg = MixConfig { tone_offset_db: 4.0, ..Default::default() };
+            let cues = [cue(0.945, "3234321"), cue(4.03, "1412321"), cue(7.47, "3434121")];
+            let mut first = Mixer::new(sr, m.clone()).unwrap();
+            let sent = first.render(&cues, &cfg).packets;
+
+            let mut again = Mixer::new(sr, vec![first.channel(0), first.channel(1)]).unwrap();
+            let l = again.lift_signals();
+            assert_eq!((l.packets.len(), l.unreadable), (sent.len(), 0));
+            for (a, b) in l.packets.iter().zip(&sent) {
+                assert_eq!(a.command, b.packet.command);
+                assert!((a.start - b.packet.start).abs() < 0.004, "{} vs {}", a.start, b.packet.start);
+            }
+            assert!((l.tone_offset_db - 4.0).abs() < 0.5, "{}", l.tone_offset_db);
+            assert!(again.lift_signals().packets.is_empty());
+            let err: f64 = again.channels[0].iter().zip(&m[0]).map(|(a, b)| ((a - b) as f64).powi(2)).sum();
+            assert!(db(err / m[0].len() as f64) < -60.0, "{}", db(err / m[0].len() as f64));
+
+            // New commands at the same places must not collide with remains of the old ones.
+            let swapped = [cue(0.945, "1412321"), cue(4.03, "3434121"), cue(7.47, "3234321")];
+            assert!(again.render(&swapped, &cfg).packets.iter().all(|p| p.verified));
+        }
+    }
+
+    #[test]
+    fn lifting_leaves_plain_music_alone() {
+        let m = music(48_000, 5.0, 0.3, 0.25);
+        let mut mx = Mixer::new(48_000, m.clone()).unwrap();
+        assert!(mx.lift_signals().packets.is_empty());
+        assert_eq!(mx.channels, m);
     }
 
     #[test]

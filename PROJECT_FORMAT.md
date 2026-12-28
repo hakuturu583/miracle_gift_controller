@@ -1,0 +1,42 @@
+# プロジェクトファイル（.miragift）
+
+編集の途中を保存し、あとで同じ状態から続けるための形式です。実装は `web/project.js` にあります。
+
+中身は通常の ZIP で、拡張子を `.zip` に変えれば一般のツールで開けます。
+
+| パス | 内容 |
+|---|---|
+| `project.json` | 指令と設定（UTF-8 の JSON） |
+| `audio/<元のファイル名>` | 選んだ音源ファイルそのもの。1 バイトも変えず、再エンコードもしない |
+
+* 合成後の音は入れない。開いたときに、元の音源と指令から作り直す
+* 信号入りの音源を選んだ場合は、信号を消す前の元ファイルを入れる。開くたびに同じ処理で信号を取り除き、指令は `project.json` のものを使う
+* 書き込みは無圧縮（音源はほとんど縮まないため）。読み込みは Deflate にも対応するので、展開して別のツールで固め直したファイルも開ける
+* 読み込み時に CRC-32 を確認し、壊れていれば開かない。4 GB を超えるもの（ZIP64）には対応しない
+
+## project.json
+
+```json
+{
+  "format": "miragift-project",
+  "version": 1,
+  "audio": { "path": "audio/song.mp3", "name": "song.mp3" },
+  "cues": [{ "time": 12.5, "code": "3234321" }],
+  "mix": { "toneOffsetDb": 0, "repeat": 2, "latencySec": 0, "wavBits": 24 },
+  "bars": { "bpm": 128, "beats": 4, "offset": 0.35, "mode": "loop" }
+}
+```
+
+| 項目 | 意味 |
+|---|---|
+| `version` | 古い実装では正しく読めない変更をしたときに上げる。自分より新しい版のファイルは開かない |
+| `audio.path` / `audio.name` | ZIP 内の位置 / 元のファイル名 |
+| `cues[].time` | 光り方を変える時刻（音源の先頭からの秒）。信号を鳴らし始める時刻ではない |
+| `cues[].code` | 7 桁コード |
+| `mix.toneOffsetDb` | 信号の強さ（実測比からの差、dB） |
+| `mix.repeat` | 1 指令の送信回数 |
+| `mix.latencySec` | 光るのが遅いときの補正（秒） |
+| `mix.wavBits` | 書き出す WAV のビット数（16 / 24） |
+| `bars.bpm` | BPM。未設定なら `null` |
+| `bars.beats` / `bars.offset` | 1 小節の拍数 / 1 小節目の頭（秒） |
+| `bars.mode` | 小節の再生方法（`loop` 繰り返す / `once` 1 小節で止まる / `through` 止めずに続ける） |
